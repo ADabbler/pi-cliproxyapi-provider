@@ -91,7 +91,7 @@ function route(row: Muse, config: Config, lookup: Lookup) {
 	const name = m.name ?? id;
 	const label = `${id} ${name}`;
 	const user: Override = config.models[id] ?? {};
-	const details: Diagnosis = { id, name, route: '', price: 'unknown', notes: [] };
+	const details: Diagnosis = { id, name, route: '', price: 'unknown' };
 	const base = { row, user, details };
 	const reason = exclusionReason(m, label, user.enabled);
 	if (reason) {
@@ -118,16 +118,10 @@ function efforts(
 	reasoning: boolean,
 ): ThinkingLevelMap | undefined {
 	if (!reasoning) return;
-	const { row, match, user, details, api } = plan;
+	const { row, match, user, api } = plan;
 	const variants = Object.keys(row.metadata['muse-code'].variants ?? {});
 	const fromCodex = codex?.supported_reasoning_levels?.map((l) => l.effort);
 	const names = fromCodex?.length ? fromCodex : variants;
-	if (
-		fromCodex?.length &&
-		variants.length &&
-		[...fromCodex].sort().join() !== variants.sort().join()
-	)
-		details.notes.push('reasoning levels differ · Codex');
 	// Pi supplies defaults through high for omitted keys. The two higher levels are opt-in.
 	const map: ThinkingLevelMap = { xhigh: null, max: null };
 	if (!names.length && match?.exact && match.ref.reasoning) {
@@ -137,10 +131,6 @@ function efforts(
 		if (names.includes('none')) map.off = api?.startsWith('openai-') ? 'none' : 'off';
 	}
 	if (api === 'google-generative-ai') map.max = null;
-	const extra = names.filter(
-		(n) => n !== 'none' && !levels.some((l) => l === n && map[l] !== null),
-	);
-	if (extra.length) details.notes.push(`unsupported levels · ${extra.join(', ')}`);
 	return { ...map, ...user.thinkingLevelMap };
 }
 
@@ -151,15 +141,9 @@ function compatibility(plan: Route, codex?: Codex) {
 	if (plan.useCodex) {
 		// Without this flag Pi folds later tool declarations into the initial system message.
 		if (codex?.supports_search_tool) compat.supportsMidConvoSystemMessages = true;
-		const flags = {
-			supportsOpenAIGrammarTools: codex?.supports_openai_grammar_tools,
-			supportsToolSearch: codex?.supports_search_tool,
-			supportsMidConvoEffort: codex?.supports_reasoning_effort_updates,
-		};
-		for (const key of Object.keys(flags) as (keyof typeof flags)[]) {
-			if (flags[key]) compat[key] = true;
-			plan.details.notes.push(`${key} · ${flags[key] ?? 'unknown'}`);
-		}
+		if (codex?.supports_openai_grammar_tools) compat.supportsOpenAIGrammarTools = true;
+		if (codex?.supports_search_tool) compat.supportsToolSearch = true;
+		if (codex?.supports_reasoning_effort_updates) compat.supportsMidConvoEffort = true;
 	}
 	return Object.keys(compat).length ? compat : undefined;
 }
@@ -171,29 +155,18 @@ function build(root: string, plan: Route, codex?: Codex): StoredModel | undefine
 		details.reason = 'classifier';
 		return;
 	}
-	if (plan.useCodex && !codex) details.notes.push('no matching Codex entry');
 	const m = row.metadata['muse-code'];
 	const ref = match?.exact ? match.ref : undefined;
-	function limit(key: 'contextWindow' | 'maxTokens', codexValue = 0, museValue = 0) {
-		if (codexValue > 0 && museValue > 0 && codexValue !== museValue)
-			details.notes.push(`${key} differs · Codex`);
-		if (user[key] !== undefined) return user[key];
+	function limit(codexValue = 0, museValue = 0) {
 		if (codexValue > 0) return codexValue;
 		if (museValue > 0) return museValue;
-		return ref?.[key];
+		return undefined;
 	}
-	const contextWindow = limit('contextWindow', codex?.context_window, m.limit?.context);
-	const maxTokens = limit('maxTokens', codex?.max_tokens, m.limit?.output);
-	const museInput = m.modalities?.input;
-	const declared = [...new Set(codex?.input_modalities ?? museInput ?? ref?.input)];
-	if (codex?.input_modalities && museInput) {
-		const inputs = new Set(museInput);
-		if (inputs.size !== declared.length || declared.some((type) => !inputs.has(type)))
-			details.notes.push('input differs · Codex');
-	}
+	const contextWindow =
+		user.contextWindow ?? limit(codex?.context_window, m.limit?.context) ?? ref?.contextWindow;
+	const maxTokens = user.maxTokens ?? limit(codex?.max_tokens, m.limit?.output) ?? ref?.maxTokens;
+	const declared = [...new Set(codex?.input_modalities ?? m.modalities?.input ?? ref?.input)];
 	const supported = (t: string): t is ModelInputModality => t === 'text' || t === 'image';
-	const ignored = declared.filter((t) => !supported(t));
-	if (ignored.length) details.notes.push(`unsupported input · ${ignored.join(', ')}`);
 	const input = user.input ?? declared.filter(supported);
 	const reasoning =
 		user.reasoning ??

@@ -115,7 +115,6 @@ const diagnosis = T.Object(
 		name: label,
 		route: T.String(),
 		price: T.String(),
-		notes: strings,
 		reason: T.Optional(label),
 	},
 	strict,
