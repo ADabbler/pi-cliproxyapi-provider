@@ -4,7 +4,7 @@
 
 The [Muse list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/musecode/models.go) defines which model IDs the current CPA key can access. Overrides and public references apply only to those IDs.
 
-[Model selection](../src/models.ts) excludes disabled models, models without text output, classifiers, moderation and review models, embeddings and rerankers. Models that generate both text and images require `enabled: true`.
+[Model selection](../src/models.ts) excludes disabled models, models without text output and classifiers identified by CPA. Set `enabled: true` to include a chat model whose name or ID suggests a different task, or a model that generates both text and images.
 
 For GPT models routed through Responses, [discovery](../src/discovery.ts) also consults the [Codex list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/codex/models/models.go) when such a model remains after exclusions. When the Codex `slug` matches the Muse `id` exactly, Codex takes precedence for the fields below. Explicit overrides take priority over both sources.
 

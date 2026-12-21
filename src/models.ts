@@ -71,15 +71,18 @@ function selectProtocol(
 
 function exclusionReason(m: Muse['metadata']['muse-code'], label: string, enabled?: boolean) {
 	if (enabled === false) return 'disabled';
+	if (m.supports_decisions) return 'classifier';
+	const output = m.modalities?.output;
+	if (output && !output.includes('text')) return 'no text output';
+	if (enabled) return;
 	const task = excluded.exec(label)?.[0].toLowerCase();
-	if (m.supports_decisions || task === 'decision' || task === 'decisions') return 'classifier';
+	if (task === 'decision' || task === 'decisions' || task === 'classifier')
+		return 'classifier name';
 	if (task === 'auto-review') return 'auto review';
 	if (task === 'embeddings') return 'embedding';
 	if (task === 'rerank' || task === 'reranker') return 'reranking';
 	if (task) return task;
-	const output = m.modalities?.output;
-	if (output && !output.includes('text')) return 'no text output';
-	if (!enabled && (image.test(label) || output?.includes('image'))) return 'image generation';
+	if (image.test(label) || output?.includes('image')) return 'image generation';
 }
 
 function route(row: Muse, config: Config, lookup: Lookup) {

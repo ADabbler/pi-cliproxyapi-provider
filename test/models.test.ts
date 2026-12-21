@@ -205,7 +205,13 @@ test('excluded models retain their specific task or missing fields', () => {
 	];
 	const plan = prepare(
 		rows,
-		configure({ models: { disabled: { enabled: false }, images: { enabled: true } } }),
+		configure({
+			models: {
+				disabled: { enabled: false },
+				images: { enabled: true },
+				safety: { enabled: true },
+			},
+		}),
 		lookup,
 	);
 	assert.equal(plan.needsCodex, false);
@@ -213,7 +219,7 @@ test('excluded models retain their specific task or missing fields', () => {
 	assert.deepEqual(result.models, []);
 	const reason = (id: string) => result.details.find((d) => d.id === id)?.reason;
 	assert.ok(reason('safety'));
-	assert.equal(reason('safety'), reason('copilot/gpt-6-decisions'));
+	assert.notEqual(reason('safety'), reason('copilot/gpt-6-decisions'));
 	assert.notEqual(reason('safety'), reason('text-embedding-3'));
 	assert.ok(reason('no-output')?.includes('maxTokens'));
 	assert.ok(reason('unknown-levels')?.includes('thinkingLevelMap'));
@@ -222,10 +228,12 @@ test('excluded models retain their specific task or missing fields', () => {
 			muse('nano-banana', 'gemini', {
 				modalities: { input: ['image', 'text', 'video', 'pdf'], output: ['text', 'image'] },
 			}),
+			muse('decision-assistant'),
 		],
-		{ models: { 'nano-banana': { enabled: true } } },
+		{ models: { 'nano-banana': { enabled: true }, 'decision-assistant': { enabled: true } } },
 	);
 	assert.deepEqual(enabled.models[0]?.input, ['image', 'text']);
+	assert.equal(enabled.models[1]?.id, 'decision-assistant');
 });
 
 test('manual models take precedence and estimates never supply missing limits from a suffix', () => {

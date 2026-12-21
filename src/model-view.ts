@@ -80,6 +80,8 @@ function modelIssue(reason: string): [string, string?] {
 			'Unknown reference',
 			`Check the reference field in config.json. Pi could not find ${reason.slice('unknown reference '.length)}.`,
 		];
+	const nameHint =
+		'The name or ID suggests this task. For a chat model, set enabled to true in config.json.';
 	switch (reason) {
 		case 'disabled':
 			return ['Disabled', 'This model is disabled in config.json.'];
@@ -91,15 +93,17 @@ function modelIssue(reason: string): [string, string?] {
 				'If this model also returns text, set enabled to true in config.json to use it for chat.',
 			];
 		case 'classifier':
-			return ['Classifier', 'Returns a label or decision for each input.'];
+			return ['Classifier', 'CPA identifies this as a classifier.'];
+		case 'classifier name':
+			return ['Classifier', nameHint];
 		case 'moderation':
-			return ['Moderation', 'Checks content for policy violations.'];
+			return ['Moderation', nameHint];
 		case 'auto review':
-			return ['Auto review', 'Reviews proposed actions automatically.'];
+			return ['Auto review', nameHint];
 		case 'embedding':
-			return ['Embedding', 'Converts input into vectors for search and comparison.'];
+			return ['Embedding', nameHint];
 		case 'reranking':
-			return ['Reranking', 'Ranks results by relevance to a query.'];
+			return ['Reranking', nameHint];
 		default:
 			return [reason];
 	}
