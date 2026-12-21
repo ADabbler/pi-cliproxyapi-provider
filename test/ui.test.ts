@@ -79,10 +79,15 @@ test('completion and diagnostics use the local catalog without refreshing it', a
 	assert.equal(requests.length, 1);
 });
 
-test('clearing search keeps the selected model on a narrow screen', async (t) => {
+test('narrow panels show sync warnings and keep the selected model when clearing search', async (t) => {
 	const { state, requests } = await sample(t);
+	state.warning = { updateError: 'HTTP 503', source: 'built-in' };
 	const { press, actions } = openPanel(state, 32);
-	assert.ok(press(down, enter).includes(new URL(root).hostname));
+	assert.match(press(), /Status.*pi\.dev/);
+	const status = press(down, enter);
+	assert.ok(status.includes(new URL(root).hostname));
+	assert.ok(status.includes('503'));
+	assert.ok(status.includes('built-in'));
 	assert.ok(press(esc, 'Helium', enter).includes('gemini-helium'));
 	assert.ok(press(esc, esc, up, enter).includes('maxTokens'));
 	assert.ok(press(esc, 'image-1', esc, enter).includes('gpt-image-1'));
@@ -130,6 +135,67 @@ test('Esc cancels the pending choice and reopens on the saved protocol', (t) => 
 	assert.deepEqual(actions, [{ protocol: defaultProtocol }]);
 });
 
+type CustomFactory = Parameters<ExtensionCommandContext['ui']['custom']>[0];
+
+async function runLoader(factory: CustomFactory, cancelAfter?: Promise<Request>) {
+	const done = Promise.withResolvers<unknown>();
+	const loader = await factory(tui, theme, keys as Parameters<CustomFactory>[2], done.resolve);
+	try {
+		if (cancelAfter) {
+			await cancelAfter;
+			loader.handleInput?.(esc);
+		}
+		return await done.promise;
+	} finally {
+		loader.dispose?.();
+	}
+}
+
+test('both manual refresh actions report one pi.dev warning after the loader closes', async (t) => {
+	initTheme('dark', false);
+	const { state, models } = runtime(sandbox(t).directory);
+	intercept(t, ({ url }) =>
+		url.startsWith(root)
+			? Response.json({ data: [muse('chat')] })
+			: Response.json({ example: [{ type: 'chat', id: 'incomplete' }] }),
+	);
+	const notices: { message: string; type?: string }[] = [];
+	let loading = false;
+	const actions: PanelAction[] = ['refresh'];
+	const ctx = {
+		mode: 'tui',
+		modelRegistry: models,
+		ui: {
+			theme,
+			notify(message: string, type?: string) {
+				assert.equal(loading, false);
+				notices.push({ message, type });
+			},
+			async custom(factory: CustomFactory, options?: { blocked?: unknown }) {
+				if (options?.blocked) return actions.shift();
+				loading = true;
+				const result = await runLoader(factory);
+				loading = false;
+				return result;
+			},
+		},
+	} as unknown as ExtensionCommandContext;
+	await command(state, '', ctx);
+	assert.equal(notices.length, 1);
+	await command(state, 'refresh', ctx);
+	assert.equal(notices.length, 2);
+	assert.deepEqual(notices[0], notices[1]);
+	assert.equal(notices[0]?.type, 'info');
+	const [summary, ...warning] = notices[0].message.split('\n');
+	assert.ok(summary);
+	assert.doesNotMatch(summary, /sync complete/i);
+	assert.match(warning[0] ?? '', /Warning: pi\.dev.*built-in/);
+	assert.match(warning[1] ?? '', /Reason: .*example/);
+	await command(state, 'status', ctx);
+	assert.equal(notices[2]?.type, 'info');
+	assert.ok(notices[2]?.message.endsWith(warning.join('\n')));
+});
+
 test('the refresh loader aborts in-flight I/O and leaves the cache alone', async (t) => {
 	initTheme('dark', false);
 	const dir = sandbox(t);
@@ -146,19 +212,7 @@ test('the refresh loader aborts in-flight I/O and leaves the cache alone', async
 		modelRegistry: app.models,
 		ui: {
 			notify: assert.fail,
-			async custom(factory: Parameters<ExtensionCommandContext['ui']['custom']>[0]) {
-				const done = Promise.withResolvers<unknown>();
-				const loader = await factory(
-					tui,
-					theme,
-					keys as Parameters<typeof factory>[2],
-					done.resolve,
-				);
-				t.after(() => loader.dispose?.());
-				await started.promise;
-				loader.handleInput?.(esc);
-				return done.promise;
-			},
+			custom: (factory: CustomFactory) => runLoader(factory, started.promise),
 		},
 	} as unknown as ExtensionCommandContext;
 	await command(app.state, 'refresh', ctx);

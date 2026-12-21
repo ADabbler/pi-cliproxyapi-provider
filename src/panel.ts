@@ -15,6 +15,7 @@ import {
 	modelDetails,
 	modelTable,
 	noCatalog,
+	piDevWarning,
 	protocolNames,
 	syncTime,
 } from './model-view.ts';
@@ -166,7 +167,7 @@ export function panel(
 			if (index >= 0) selected = index;
 			else if (page === 'detail') page = 'Models';
 		}
-		const w = Math.max(1, Math.min(width - 4, page === 'Models' ? 76 : 66));
+		const w = Math.max(1, Math.min(width - 4, page === 'Models' || page === 'Status' ? 76 : 66));
 		const height = Math.min(tui.terminal.rows - 2, 28);
 		const narrow = w < 38;
 		const header: string[] = [];
@@ -185,7 +186,7 @@ export function panel(
 			header.push(accent(name) + (extra && gap >= 2 ? ' '.repeat(gap) + muted(extra) : ''), '');
 		};
 		const paragraph = (s: string) => body.push(...wrapTextWithAnsi(muted(s), w));
-		const section = (s: string) => body.push('', ...wrapTextWithAnsi(accent(s), w));
+		const section = (s: string) => body.push('', ...wrapTextWithAnsi(accent(s), w), '');
 		const pair = (key: string, value: string) => {
 			const size = w < 55 ? 13 : 16;
 			if (w < 26) {
@@ -209,19 +210,24 @@ export function panel(
 			header.push(accent(config.providerName));
 			if (snapshot) {
 				const count = modelAvailability(snapshot);
-				const time = syncTime(snapshot.syncedAt);
-				const sync = updated ? theme.fg('success', `Updated ${time}`) : muted(`Synced ${time}`);
+				const label = state.error ? 'Last successful sync' : 'Synced';
+				const time = `${label} ${syncTime(snapshot.syncedAt)}`;
+				const sync =
+					updated && !state.warning && !state.error ? theme.fg('success', time) : muted(time);
 				const summary = muted(`${count} · `) + sync;
 				if (visibleWidth(summary) <= w) header.push(summary);
-				else header.push(...wrapTextWithAnsi(muted(count), w), sync);
+				else header.push(...wrapTextWithAnsi(muted(count), w), ...wrapTextWithAnsi(sync, w));
 			} else if (!state.error) header.push(...wrapTextWithAnsi(muted(noCatalog(state)), w));
 			if (state.offline) header.push(muted('Offline'));
-			if (state.error) header.push(theme.fg('error', 'Last sync failed'));
-			else if (state.warning) header.push(theme.fg('warning', 'Synced with warnings'));
 			header.push('');
 			menu.forEach((name, i) => {
 				if (name === 'Refresh') body.push('');
-				option(i === home, name);
+				let note = '';
+				if (name === 'Status') {
+					if (state.error) note = theme.fg('error', '  ⚠ Sync failed');
+					else if (state.warning) note = theme.fg('warning', '  ⚠ pi.dev');
+				}
+				option(i === home, name + note);
 			});
 			hint(move, 'move');
 			hint(confirm, menu[home] === 'Refresh' ? 'refresh' : 'open');
@@ -232,14 +238,15 @@ export function panel(
 			const root = state.root ?? config.baseUrl;
 			if (root) pair('server', root.replace(/^https?:\/\//, ''));
 			if (snapshot) {
-				pair('last sync', syncTime(snapshot.syncedAt, true));
+				pair(state.error ? 'last success' : 'last sync', syncTime(snapshot.syncedAt, true));
 				section('Models');
 				const notListed = all.length - snapshot.models.length;
 				pair('available', String(snapshot.models.length));
-				if (notListed) pair('not listed', `${notListed} · See Models for reasons`);
+				if (notListed) pair('not listed', String(notListed));
 			} else if (!state.error) paragraph(noCatalog(state));
-			if (state.error) body.push('', ...wrapTextWithAnsi(theme.fg('error', state.error), w));
-			if (state.warning) body.push('', ...wrapTextWithAnsi(theme.fg('warning', state.warning), w));
+			if (state.error)
+				body.push('', ...wrapTextWithAnsi(theme.fg('error', `Error: ${state.error}`), w));
+			if (state.warning) body.push('', ...wrapTextWithAnsi(piDevWarning(state.warning, theme), w));
 			hint(cancel, 'back');
 		} else if (page === 'Settings') {
 			title(page);

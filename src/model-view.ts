@@ -1,6 +1,7 @@
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import type { PiDevWarning } from './discovery.ts';
 import type { State } from './provider.ts';
 import type { Diagnosis, Protocol, Snapshot, StoredModel } from './schema.ts';
 
@@ -31,14 +32,26 @@ export function modelAvailability(snapshot: Snapshot) {
 export function syncTime(at: number, full = false) {
 	const date = new Date(at);
 	const time = date.toTimeString().slice(0, 5);
-	if (date.toDateString() === new Date().toDateString()) return full ? `today at ${time}` : time;
-	return `${date.toLocaleDateString()} ${time}`;
+	if (date.toDateString() === new Date().toDateString())
+		return full ? `today at ${time}` : `at ${time}`;
+	return `${date.toLocaleDateString()} at ${time}`;
 }
 
 export function noCatalog(state: State) {
 	if (state.offline) return 'No saved models. Run /cpa refresh when online.';
 	if (state.root) return 'No models synced yet. Run /cpa refresh.';
 	return `Run /login ${state.config.providerId} to connect.`;
+}
+
+export function piDevWarning({ source, updateError, cacheError }: PiDevWarning, theme?: Theme) {
+	const short = updateError && visibleWidth(updateError) <= 40 && !updateError.includes('\n');
+	const issue = updateError ? 'pi.dev update failed' : 'Invalid pi.dev cache';
+	const title = short ? `${issue} (${updateError}).` : `${issue}.`;
+	const lines = [`${title} Using ${source} data and prices.`];
+	if (updateError && !short) lines.push(`Reason: ${updateError}`);
+	if (cacheError) lines.push(`Cache error: ${cacheError}`);
+	const message = lines.join('\n');
+	return theme ? theme.fg('warning', `Warning: ${message}`) : message;
 }
 
 export function catalog(snapshot?: Snapshot) {

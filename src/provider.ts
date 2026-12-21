@@ -1,4 +1,3 @@
-import { hash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import type { Api, Credential, Model, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import {
@@ -24,16 +23,12 @@ import { type Discovery, discover, RejectedCredential } from './discovery.ts';
 import { type Protocol, type Snapshot, snapshotSchema } from './schema.ts';
 import { checkInput, simpleStreamOptions } from './streams.ts';
 
-function credentialId({ root, key }: Connection) {
-	return hash('sha256', JSON.stringify([root, key]));
-}
-
 export interface State {
 	config: Config;
 	root?: string;
 	snapshot?: Snapshot;
 	error?: string;
-	warning?: string;
+	warning?: Discovery['warning'];
 	offline: boolean;
 	setAutoUpdate(enabled: boolean): void;
 	setProtocol(value: Protocol | null, refresh: () => Promise<boolean>): Promise<void>;
@@ -72,7 +67,6 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	const login = `/login ${config.providerId}`;
 	const keyName = `${config.providerName} API key`;
 	let models: Model<Api>[] = [];
-	let rejected: { id: string; message: string } | undefined;
 
 	function connection(credential?: Credential): Connection | undefined {
 		if (credential) {
@@ -93,11 +87,6 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	}
 
 	function restore(current: Connection) {
-		if (rejected && rejected.id === credentialId(current)) {
-			install();
-			state.error = rejected.message;
-			return;
-		}
 		const id = identity(config, current);
 		if (state.snapshot?.identity === id) return;
 		const previousError = state.root === current.root ? state.error : undefined;
@@ -151,13 +140,12 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 					paths.update({ baseUrl: root });
 					config.baseUrl = root;
 					recent = undefined;
-					rejected = undefined;
 					state.error = undefined;
 					return { type: 'api_key', key };
 				},
 				async resolve({ credential }) {
 					const current = connection(credential);
-					if (!current || (rejected && rejected.id === credentialId(current))) return;
+					if (!current) return;
 					return {
 						auth: { apiKey: current.key },
 						env: { CPA_BASE_URL: current.root },
@@ -250,22 +238,22 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 				if (ctx.signal.aborted) throw error;
 				await ctx.publish({
 					update() {
-						recent = undefined;
 						if (!(error instanceof RejectedCredential)) {
+							recent = undefined;
 							state.error = error instanceof Error ? error.message : String(error);
 							return;
 						}
-						install();
-						state.error = `${error.message}. Run ${login}.`;
-						rejected = { id: credentialId(current), message: state.error };
-						let stored: Snapshot | undefined;
+						install(root);
+						state.error = `${error.message}. Check the key with ${login} or retry /cpa refresh.`;
 						try {
-							stored = readFile(paths.snapshot, snapshotSchema);
-						} catch {
-							// A corrupt cache cannot be restored and must not block credential invalidation.
+							const stored = readFile(paths.snapshot, snapshotSchema);
+							if (stored?.identity === identity(config, current))
+								rmSync(paths.snapshot, { force: true });
+						} catch (cacheError) {
+							const reason = cacheError instanceof Error ? cacheError.message : String(cacheError);
+							state.error += `\nCache error: ${reason}`;
+							throw new AggregateError([error, cacheError], state.error);
 						}
-						if (stored === undefined || stored.identity === identity(config, current))
-							rmSync(paths.snapshot, { force: true });
 					},
 				});
 				throw error;

@@ -4,7 +4,7 @@ import { prepare } from './models.ts';
 import { references } from './references.ts';
 import {
 	type Codex,
-	catalogSchema,
+	chatCatalog,
 	codexSchema,
 	type Muse,
 	museSchema,
@@ -15,6 +15,7 @@ import {
 } from './schema.ts';
 
 const day = 24 * 60 * 60 * 1000;
+const musePath = '/muse-code/models';
 const publicAddress = `https://pi.dev/api/models?types=chat&pi-version=${PI_AI_VERSION}`;
 
 export class RejectedCredential extends Error {}
@@ -42,7 +43,8 @@ async function list(connection: Connection, path: string, signal: AbortSignal) {
 	}
 	if (!response.ok) {
 		const message = `${path} returned HTTP ${response.status}`;
-		if (response.status === 401 || response.status === 403) throw new RejectedCredential(message);
+		if (response.status === 401 && path === musePath) throw new RejectedCredential(message);
+		if (response.status === 403) throw new Error(`${message}. Check access to this endpoint.`);
 		if (response.status === 404)
 			throw new Error(`${message}. Check the CPA root URL and reverse proxy settings.`);
 		throw new Error(message);
@@ -62,7 +64,7 @@ async function updatePublic(
 	const checkedAt = Date.now();
 	if (response.status === 304 && cache) return { ...cache, checkedAt };
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
-	const data = parse(catalogSchema, await json(response, 'pi.dev'), 'pi.dev');
+	const data = chatCatalog(await json(response, 'pi.dev'));
 	return {
 		version: PI_AI_VERSION,
 		checkedAt,
@@ -71,10 +73,16 @@ async function updatePublic(
 	};
 }
 
+export interface PiDevWarning {
+	source: 'cached' | 'built-in';
+	updateError?: string;
+	cacheError?: string;
+}
+
 export interface Discovery {
 	snapshot: Snapshot;
 	catalog?: PublicCache;
-	warning?: string;
+	warning?: PiDevWarning;
 	pendingLists?: { muse: Muse[]; codex?: Codex[] };
 }
 
@@ -89,22 +97,30 @@ export async function discover(
 	const timeout = AbortSignal.timeout(12000);
 	const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
 	const muse =
-		lists?.muse ??
-		parse(museSchema, await list(connection, '/muse-code/models', signal), 'Muse').data;
-	const cached = readFile(cachePath, publicCacheSchema);
-	const current = cached?.version === PI_AI_VERSION ? cached : undefined;
+		lists?.muse ?? parse(museSchema, await list(connection, musePath, signal), 'Muse').data;
+	let current: PublicCache | undefined;
+	let cacheError: string | undefined;
+	try {
+		const cached = readFile(cachePath, publicCacheSchema);
+		if (cached?.version === PI_AI_VERSION) current = cached;
+	} catch (error) {
+		cacheError = error instanceof Error ? error.message : String(error);
+	}
 	const updateDue = config.autoUpdatePiDev && (!current || Date.now() - current.checkedAt >= day);
 	let catalog: PublicCache | undefined;
-	let warning: string | undefined;
+	let updateError: string | undefined;
 	if (mode === 'manual' || (mode === 'auto' && updateDue)) {
 		try {
 			catalog = await updatePublic(current, signal);
 		} catch (error) {
 			signal.throwIfAborted();
-			const source = current ? 'saved' : 'Pi’s built-in';
-			warning = `pi.dev update failed (${error instanceof Error ? error.message : String(error)}). Using ${source} model data and prices.`;
+			updateError = error instanceof Error ? error.message : String(error);
 		}
 	}
+	const warning: PiDevWarning | undefined =
+		!catalog && (cacheError || updateError)
+			? { source: current ? 'cached' : 'built-in', updateError, cacheError }
+			: undefined;
 	const lookup = references((catalog ?? current)?.data);
 	const plan = prepare(muse, config, lookup);
 	const codex = plan.needsCodex

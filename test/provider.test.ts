@@ -5,7 +5,7 @@ import test from 'node:test';
 import { type AuthInteraction, PI_AI_VERSION } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readFile, writeFile } from '../src/config.ts';
-import { publicCacheSchema, snapshotSchema } from '../src/schema.ts';
+import { chatCatalog, publicCacheSchema, snapshotSchema } from '../src/schema.ts';
 import {
 	env,
 	intercept,
@@ -235,22 +235,48 @@ test('background sync reuses startup models while checking prices by version and
 	}
 });
 
-test('manual price updates work with automation disabled and expose public failures', async (t) => {
+test('manual updates repair a broken pi.dev cache even with automation disabled', async (t) => {
 	const dir = sandbox(t);
-	const requests = intercept(t, (r) =>
-		r.url.startsWith(root)
-			? Response.json({ data: [muse('chat')] })
-			: new Response(null, { status: 503 }),
-	);
+	writeFileSync(dir.catalog, '{');
+	let fail = true;
+	const ref = reference('chat', 'anthropic-messages');
+	const requests = intercept(t, (r) => {
+		if (r.url.startsWith(root)) return Response.json({ data: [muse('chat')] });
+		return fail ? new Response(null, { status: 503 }) : Response.json({ lab: [ref] });
+	});
 	const { models, state } = runtime(dir.directory);
 	await models.refresh();
 	assert.equal(requests.length, 1);
+	assert.ok(state.warning?.cacheError?.includes('pi-dev.json'));
+	assert.ok(state.snapshot?.models.length);
 	const result = await models.refresh({ force: true });
 	assert.equal(result.errors.size, 0);
 	assert.equal(requests.length, 3);
-	assert.ok(state.warning?.includes('503'));
-	assert.ok(state.snapshot?.models.length);
-	assert.ok(!existsSync(dir.catalog));
+	assert.ok(state.warning?.updateError?.includes('503'));
+	assert.equal(readFileSync(dir.catalog, 'utf8'), '{');
+	fail = false;
+	await models.refresh({ force: true });
+	assert.equal(state.warning, undefined);
+	assert.deepEqual(readFile(dir.catalog, publicCacheSchema)?.data.lab, [ref]);
+	assert.equal(models.getModel('cliproxyapi', 'chat')?.api, ref.api);
+});
+
+test('pi.dev validates only chat references and keeps original error locations', () => {
+	const chat = { ...reference('lab-model', 'anthropic-messages'), type: 'chat' };
+	const classifier = {
+		id: 'decision-models/groundhog',
+		type: 'classifier',
+		api: 'typesafe-system-one',
+	};
+	const catalog = chatCatalog({
+		baseten: [classifier, { ...chat, type: 'image' }, { type: 'video' }, chat],
+	});
+	assert.deepEqual(catalog.baseten, [chat]);
+	assert.throws(() => chatCatalog({ '': [chat] }), /pi\.dev/);
+	assert.throws(
+		() => chatCatalog({ baseten: [classifier, { ...classifier, type: 'chat' }] }),
+		/pi\.dev\/baseten\/1.*maxTokens/,
+	);
 });
 
 test('settings preserve overrides and publish the new protocol to Pi and its cache together', async (t) => {
@@ -303,38 +329,45 @@ test('failed and cancelled protocol changes leave the previous routes and settin
 	assert.deepEqual(readFile(dir.snapshot, snapshotSchema), before);
 });
 
-test('discovery errors preserve a valid snapshot, rejected keys invalidate it', async (t) => {
+test('only a Muse 401 clears the catalog and a manual retry needs no new login', async (t) => {
 	const dir = sandbox(t);
-	let status = 200;
-	const requests = intercept(t, () =>
-		status === 200
-			? Response.json({ data: [muse('keep')] })
-			: new Response('untrusted response', { status }),
-	);
-	const instance = runtime(dir.directory);
-	await instance.models.refresh();
+	let museStatus = 200;
+	let codexStatus = 200;
+	const requests = intercept(t, ({ url }) => {
+		if (!url.startsWith(root)) return Response.json({});
+		const primary = url.endsWith('/muse-code/models');
+		const status = primary ? museStatus : codexStatus;
+		if (status !== 200) return new Response('untrusted response', { status });
+		return Response.json(
+			primary ? { data: [muse('gpt-5', 'codex'), muse('keep')] } : { models: [] },
+		);
+	});
+	const { models, state, provider } = runtime(dir.directory);
+	await models.refresh();
 	const old = readFileSync(dir.snapshot, 'utf8');
-	status = 503;
-	const retry = await instance.models.refresh({ force: true });
-	assert.ok(retry.errors.has('cliproxyapi'));
-	assert.equal(readFileSync(dir.snapshot, 'utf8'), old);
-	assert.equal(instance.provider.getModels().length, 1);
-	assert.ok(!instance.state.error?.includes('untrusted'));
-	status = 401;
-	await instance.models.refresh();
-	assert.equal(instance.provider.getModels().length, 0);
-	assert.equal(await instance.models.getAuth('cliproxyapi'), undefined);
+	for ([museStatus, codexStatus] of [
+		[503, 200],
+		[403, 200],
+		[200, 403],
+		[200, 401],
+	] as const) {
+		const retry = await models.refresh({ force: true });
+		assert.ok(retry.errors.has('cliproxyapi'));
+		assert.equal(readFileSync(dir.snapshot, 'utf8'), old);
+		assert.equal(provider.getModels().length, 2);
+		assert.ok(!state.error?.includes('untrusted'));
+	}
+	museStatus = 401;
+	await models.refresh();
+	assert.equal(provider.getModels().length, 0);
 	assert.ok(!existsSync(dir.snapshot));
-	assert.ok(instance.state.error?.includes('401'));
-	await instance.state.setProtocol(null, async () => false);
-	await instance.models.refresh();
-	assert.equal(requests.length, 3);
-	assert.equal(await instance.models.getAuth('cliproxyapi'), undefined);
-	status = 200;
-	await instance.models.login('cliproxyapi', 'api_key', prompts(root));
-	await instance.models.refresh();
-	assert.equal(requests.length, 4);
-	assert.equal(instance.state.error, undefined);
+	assert.ok(state.error?.includes('401'));
+	museStatus = codexStatus = 200;
+	const before = requests.length;
+	await models.refresh({ force: true });
+	assert.equal(requests.length - before, 3);
+	assert.equal(provider.getModels().length, 2);
+	assert.equal(state.error, undefined);
 });
 
 test('bootstrap repairs a cached snapshot with a redirected endpoint', async (t) => {

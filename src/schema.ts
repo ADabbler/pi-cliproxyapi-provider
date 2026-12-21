@@ -127,13 +127,30 @@ export const snapshotSchema = T.Object(
 export type Snapshot = Static<typeof snapshotSchema>;
 
 const reference = T.Object({
+	type: T.Optional(T.Literal('chat')),
 	id: label,
 	name: label,
 	api: label,
 	...fields,
 	compat: T.Optional(T.Object({ forceAdaptiveThinking: T.Optional(T.Boolean()) })),
 });
-export const catalogSchema = T.Record(label, T.Array(reference));
+const catalogSchema = T.Record(label, T.Array(reference), strict);
+const publicRow = T.Object({ type: T.Optional(label) });
+const publicRows = T.Record(label, T.Array(publicRow), strict);
+
+export function chatCatalog(value: unknown): PublicCache['data'] {
+	const groups = parse(publicRows, value, 'pi.dev');
+	return Object.fromEntries(
+		Object.entries(groups).map(([provider, rows]) => [
+			provider,
+			rows.flatMap((row, index) => {
+				if (row.type !== undefined && row.type !== 'chat') return [];
+				return [parse(reference, row, `pi.dev/${provider}/${index}`)];
+			}),
+		]),
+	);
+}
+
 export const publicCacheSchema = T.Object(
 	{ version: label, checkedAt: positive, etag: T.Optional(label), data: catalogSchema },
 	strict,

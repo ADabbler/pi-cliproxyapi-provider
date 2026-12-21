@@ -1,6 +1,13 @@
 import { BorderedLoader, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import type { AutocompleteItem } from '@earendil-works/pi-tui';
-import { matches, modelAvailability, modelDetails, noCatalog, syncTime } from './model-view.ts';
+import {
+	matches,
+	modelAvailability,
+	modelDetails,
+	noCatalog,
+	piDevWarning,
+	syncTime,
+} from './model-view.ts';
 import { type PanelAction, type PanelStart, panel } from './panel.ts';
 import type { State } from './provider.ts';
 
@@ -32,27 +39,40 @@ export function completions(state: State, prefix: string): AutocompleteItem[] | 
 	return items.length ? items : null;
 }
 
-function status(state: State, action: string, mode: ExtensionCommandContext['mode']) {
-	const { config, snapshot, offline, error, warning } = state;
-	const provider = offline ? `${config.providerName} · Offline` : config.providerName;
-	if (!snapshot) return `${provider}\n${error ?? noCatalog(state)}`;
+function color(ctx: ExtensionCommandContext, key: 'text' | 'muted', value: string) {
+	return ctx.mode === 'tui' ? ctx.ui.theme.fg(key, value) : value;
+}
 
-	const refreshed = action === 'refresh';
-	const lines = [
-		`${refreshed ? 'Model sync complete' : provider} · ${modelAvailability(snapshot)}`,
-	];
-	if (!refreshed) {
-		const last = error ? 'Last successful sync' : 'Last sync';
-		lines.push(`${last} · ${syncTime(snapshot.syncedAt, true)}`);
+function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boolean) {
+	const { config, snapshot, offline, error, warning } = state;
+	const theme = ctx.mode === 'tui' ? ctx.ui.theme : undefined;
+	const provider = offline ? `${config.providerName} (offline)` : config.providerName;
+	const lines: string[] = [];
+	if (snapshot) {
+		const count = modelAvailability(snapshot);
+		const title =
+			refreshed && !warning ? `Model sync complete (${count})` : `${provider} · ${count}`;
+		lines.push(color(ctx, refreshed ? 'muted' : 'text', title));
+		if (!refreshed) {
+			const label = error ? 'Last successful sync' : 'Last synced';
+			lines.push(color(ctx, 'muted', `${label} ${syncTime(snapshot.syncedAt, true)}`));
+		}
+		const notListed = snapshot.details.length - snapshot.models.length;
+		if (notListed && (!refreshed || !snapshot.models.length)) {
+			const hint = ctx.mode === 'tui' ? 'see /cpa → Models' : 'use /cpa show <model ID>';
+			lines.push(color(ctx, 'muted', `${notListed} not listed in /model (${hint})`));
+		}
+	} else {
+		lines.push(provider);
+		if (!error) lines.push(noCatalog(state));
 	}
-	const notListed = snapshot.details.length - snapshot.models.length;
-	if (notListed && (!refreshed || !snapshot.models.length)) {
-		const hint = mode === 'tui' ? 'See /cpa → Models for reasons' : 'Use /cpa show <model ID>';
-		lines.push(`${notListed} not listed in /model · ${hint}`);
-	}
-	if (error) lines.push(`Sync failed · ${error}`);
-	else if (warning) lines.push(warning);
-	return lines.join('\n');
+	if (error) lines.push(theme ? theme.fg('error', `Error: ${error}`) : error);
+	if (warning) lines.push(piDevWarning(warning, theme));
+	// Keep mixed TUI output at info so Pi preserves each line's color.
+	const message = lines.join('\n');
+	if (ctx.mode === 'tui') return ctx.ui.notify(message, 'info');
+	if (error) return ctx.ui.notify(message, 'error');
+	ctx.ui.notify(message, warning ? 'warning' : 'info');
 }
 
 function describe(state: State, id: string, interactive: boolean) {
@@ -69,7 +89,7 @@ function describe(state: State, id: string, interactive: boolean) {
 	const lines = [detail.name];
 	modelDetails({ detail, model }, state.config.providerId, {
 		pair: (key, value) => lines.push(key.padEnd(12) + value),
-		section: (heading) => lines.push(model ? `\n${heading}` : `Not in /model · ${heading}`),
+		section: (heading) => lines.push(model ? `\n${heading}` : `Not in /model (${heading})`),
 		paragraph: (value) => lines.push(value),
 	});
 	return lines.join('\n');
@@ -93,10 +113,12 @@ async function refresh(
 		if (result.aborted) return false;
 		const error = result.errors.get(id);
 		if (error) {
-			const saved = state.snapshot
-				? `\nUsing models from the last sync · ${syncTime(state.snapshot.syncedAt, true)}`
-				: '';
-			throw new Error(`Refresh failed · ${state.error ?? error.message}${saved}`);
+			const lines = ['CPA refresh failed', `Reason: ${state.error ?? error.message}`];
+			if (state.snapshot) {
+				const time = syncTime(state.snapshot.syncedAt, true);
+				lines.push(color(ctx, 'muted', `Using models synced ${time}`));
+			}
+			throw new Error(lines.join('\n'));
 		}
 		if (state.error) throw new Error(state.error);
 		if (!state.snapshot && !state.root) throw new Error(`Run /login ${id} to connect CPA.`);
@@ -128,6 +150,11 @@ async function refresh(
 
 export async function command(state: State, args: string, ctx: ExtensionCommandContext) {
 	const input = args.trim();
+	const manualRefresh = async () => {
+		if (!(await refresh(state, ctx))) return false;
+		if (input === 'refresh' || state.warning) notifyStatus(state, ctx, true);
+		return true;
+	};
 	try {
 		if (!input && ctx.mode === 'tui') {
 			let start: PanelStart = 'home';
@@ -138,7 +165,7 @@ export async function command(state: State, args: string, ctx: ExtensionCommandC
 				);
 				if (action === undefined) return;
 				if (action === 'refresh') {
-					start = (await refresh(state, ctx)) ? 'updated' : 'refresh';
+					start = (await manualRefresh()) ? 'updated' : 'refresh';
 				} else if (action === 'auto') {
 					state.setAutoUpdate(!state.config.autoUpdatePiDev);
 					start = 'auto';
@@ -151,12 +178,12 @@ export async function command(state: State, args: string, ctx: ExtensionCommandC
 		if (input === 'show' || input.startsWith('show '))
 			return ctx.ui.notify(describe(state, input.slice(4).trim(), ctx.mode === 'tui'));
 		if (input === 'refresh') {
-			if (!(await refresh(state, ctx))) return;
-		} else if (input && input !== 'status')
+			await manualRefresh();
+			return;
+		}
+		if (input && input !== 'status')
 			throw new Error('Use /cpa status, /cpa show <model ID> or /cpa refresh.');
-		const message = status(state, input, ctx.mode);
-		if (state.error) return ctx.ui.notify(message, 'error');
-		ctx.ui.notify(message, state.warning ? 'warning' : 'info');
+		notifyStatus(state, ctx, false);
 	} catch (error) {
 		ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
 	}
