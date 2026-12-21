@@ -1,0 +1,109 @@
+import { hash, randomUUID } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
+import type { TSchema } from 'typebox';
+import { type ConfigFile, configSchema, type Override, type Protocol, parse } from './schema.ts';
+
+export function rootUrl(value: string) {
+	const url = new URL(value);
+	if (
+		!['http:', 'https:'].includes(url.protocol) ||
+		/[?#]/.test(url.href) ||
+		url.username ||
+		url.password ||
+		/\/v1(?:beta)?\/*$/i.test(url.pathname)
+	) {
+		throw new Error(
+			'Enter the CPA HTTP(S) root URL without credentials, query, fragment, /v1 or /v1beta.',
+		);
+	}
+	return url.href.replace(/\/+$/, '');
+}
+
+export function endpoint(root: string, api: Protocol) {
+	switch (api) {
+		case 'google-generative-ai':
+			return `${root}/v1beta`;
+		case 'anthropic-messages':
+			return root;
+		default:
+			return `${root}/v1`;
+	}
+}
+
+export function configure(raw: ConfigFile) {
+	const providerId = raw.providerId ?? 'cliproxyapi';
+	if (getBuiltinProviders().some((id) => id === providerId))
+		throw new Error(`${providerId} is a built-in Pi provider. Choose another providerId.`);
+	return {
+		providerId,
+		providerName: raw.providerName ?? 'CLIProxyAPI',
+		baseUrl: raw.baseUrl === undefined ? undefined : rootUrl(raw.baseUrl),
+		defaultProtocol:
+			raw.defaultProtocol === undefined ? ('openai-completions' as const) : raw.defaultProtocol,
+		autoUpdatePiDev: raw.autoUpdatePiDev ?? true,
+		models: raw.models ?? ({} as Record<string, Override>),
+	};
+}
+export type Config = ReturnType<typeof configure>;
+export interface Connection {
+	root: string;
+	key: string;
+}
+
+export function identity(config: Config, connection: Connection) {
+	return hash(
+		'sha256',
+		JSON.stringify([
+			config.providerId,
+			connection.root,
+			connection.key,
+			config.defaultProtocol,
+			config.models,
+		]),
+	);
+}
+
+export function readFile<S extends TSchema>(path: string, schema: S) {
+	if (!existsSync(path)) return;
+	let data: unknown;
+	try {
+		data = JSON.parse(readFileSync(path, 'utf8'));
+	} catch (error) {
+		throw new Error(`Cannot read ${path} as JSON`, { cause: error });
+	}
+	return parse(schema, data, path);
+}
+
+// Called synchronously inside Pi's generation-checked publication.
+export function writeFile(path: string, value: unknown) {
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const temporary = `${path}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+		renameSync(temporary, path);
+	} finally {
+		if (existsSync(temporary)) unlinkSync(temporary);
+	}
+}
+
+export function files(directory: string) {
+	const path = join(directory, 'config.json');
+	const load = () => readFile(path, configSchema) ?? {};
+	return {
+		load,
+		update(changes: ConfigFile) {
+			writeFile(path, { ...load(), ...changes });
+		},
+		snapshot: join(directory, 'models.json'),
+		catalog: join(directory, 'pi-dev.json'),
+	};
+}

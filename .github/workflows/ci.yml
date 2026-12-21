@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: "22.x"
+          - os: windows-latest
+            node: "24.x"
+          - os: macos-latest
+            node: "26.x"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+        env:
+          PACK_OUTPUT: ${{ github.ref_type == 'tag' && runner.os == 'Linux' && 'pi-cliproxyapi-provider.tgz' || '' }}
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag' && runner.os == 'Linux'
+        with:
+          name: npm-package
+          path: pi-cliproxyapi-provider.tgz
+          if-no-files-found: error
+          compression-level: 0

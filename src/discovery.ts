@@ -1,0 +1,121 @@
+import { PI_AI_VERSION } from '@earendil-works/pi-ai';
+import { type Config, type Connection, identity, readFile } from './config.ts';
+import { prepare } from './models.ts';
+import { references } from './references.ts';
+import {
+	type Codex,
+	catalogSchema,
+	codexSchema,
+	type Muse,
+	museSchema,
+	type PublicCache,
+	parse,
+	publicCacheSchema,
+	type Snapshot,
+} from './schema.ts';
+
+const day = 24 * 60 * 60 * 1000;
+const publicAddress = `https://pi.dev/api/models?types=chat&pi-version=${PI_AI_VERSION}`;
+
+export class RejectedCredential extends Error {}
+
+async function json(response: Response, source: string) {
+	try {
+		return (await response.json()) as unknown;
+	} catch (cause) {
+		throw new Error(`${source} returned invalid JSON`, { cause });
+	}
+}
+
+async function list(connection: Connection, path: string, signal: AbortSignal) {
+	let response: Response;
+	try {
+		response = await fetch(connection.root + path, {
+			headers: { Authorization: `Bearer ${connection.key}` },
+			redirect: 'error',
+			signal,
+		});
+	} catch (cause) {
+		signal.throwIfAborted();
+		if (!(cause instanceof TypeError)) throw cause;
+		throw new Error('Could not reach CPA. Check the server URL and network connection.', { cause });
+	}
+	if (!response.ok) {
+		const message = `${path} returned HTTP ${response.status}`;
+		if (response.status === 401 || response.status === 403) throw new RejectedCredential(message);
+		if (response.status === 404)
+			throw new Error(`${message}. Check the CPA root URL and reverse proxy settings.`);
+		throw new Error(message);
+	}
+	return json(response, path);
+}
+
+async function updatePublic(
+	cache: PublicCache | undefined,
+	signal: AbortSignal,
+): Promise<PublicCache> {
+	const response = await fetch(publicAddress, {
+		headers: cache?.etag ? { 'If-None-Match': cache.etag } : {},
+		signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+		redirect: 'error',
+	});
+	const checkedAt = Date.now();
+	if (response.status === 304 && cache) return { ...cache, checkedAt };
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	const data = parse(catalogSchema, await json(response, 'pi.dev'), 'pi.dev');
+	return {
+		version: PI_AI_VERSION,
+		checkedAt,
+		etag: response.headers.get('etag') ?? undefined,
+		data,
+	};
+}
+
+export interface Discovery {
+	snapshot: Snapshot;
+	catalog?: PublicCache;
+	warning?: string;
+	pendingLists?: { muse: Muse[]; codex?: Codex[] };
+}
+
+export async function discover(
+	config: Config,
+	connection: Connection,
+	cachePath: string,
+	mode: 'cached' | 'auto' | 'manual',
+	parent?: AbortSignal,
+	lists?: Discovery['pendingLists'],
+): Promise<Discovery> {
+	const timeout = AbortSignal.timeout(12000);
+	const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+	const muse =
+		lists?.muse ??
+		parse(museSchema, await list(connection, '/muse-code/models', signal), 'Muse').data;
+	const cached = readFile(cachePath, publicCacheSchema);
+	const current = cached?.version === PI_AI_VERSION ? cached : undefined;
+	const updateDue = config.autoUpdatePiDev && (!current || Date.now() - current.checkedAt >= day);
+	let catalog: PublicCache | undefined;
+	let warning: string | undefined;
+	if (mode === 'manual' || (mode === 'auto' && updateDue)) {
+		try {
+			catalog = await updatePublic(current, signal);
+		} catch (error) {
+			signal.throwIfAborted();
+			const source = current ? 'saved' : 'Pi’s built-in';
+			warning = `pi.dev update failed (${error instanceof Error ? error.message : String(error)}). Using ${source} model data and prices.`;
+		}
+	}
+	const lookup = references((catalog ?? current)?.data);
+	const plan = prepare(muse, config, lookup);
+	const codex = plan.needsCodex
+		? (lists?.codex ??
+			parse(codexSchema, await list(connection, '/v1/models?client_version=pi', signal), 'Codex')
+				.models)
+		: undefined;
+	signal.throwIfAborted();
+	const result = plan.finish(connection.root, codex);
+	const snapshot = { identity: identity(config, connection), syncedAt: Date.now(), ...result };
+	// Let the first background price check reuse the lists fetched for CLI model selection.
+	const pendingLists = mode === 'cached' && updateDue ? { muse, codex } : undefined;
+	return { snapshot, catalog, warning, pendingLists };
+}

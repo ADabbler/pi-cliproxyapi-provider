@@ -1,0 +1,302 @@
+import { hash } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import type { Api, Credential, Model, Provider, TranscriptContext } from '@earendil-works/pi-ai';
+import {
+	anthropicMessagesApi,
+	createProvider,
+	googleGenerativeAIApi,
+	lazyStream,
+	openAICompletionsApi,
+	openAIResponsesApi,
+} from '@earendil-works/pi-ai/compat';
+import {
+	type Config,
+	type Connection,
+	configure,
+	endpoint,
+	files,
+	identity,
+	readFile,
+	rootUrl,
+	writeFile,
+} from './config.ts';
+import { type Discovery, discover, RejectedCredential } from './discovery.ts';
+import { type Protocol, type Snapshot, snapshotSchema } from './schema.ts';
+import { checkInput, simpleStreamOptions } from './streams.ts';
+
+function credentialId({ root, key }: Connection) {
+	return hash('sha256', JSON.stringify([root, key]));
+}
+
+export interface State {
+	config: Config;
+	root?: string;
+	snapshot?: Snapshot;
+	error?: string;
+	warning?: string;
+	offline: boolean;
+	setAutoUpdate(enabled: boolean): void;
+	setProtocol(value: Protocol | null, refresh: () => Promise<boolean>): Promise<void>;
+}
+
+export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
+	const paths = files(directory);
+	const config = configure(paths.load());
+	let pendingProtocol: Protocol | null | undefined;
+	let recent: Pick<Discovery, 'snapshot' | 'pendingLists'> | undefined;
+	const state: State = {
+		config,
+		offline: /^(1|yes|true)$/i.test(env.PI_OFFLINE ?? ''),
+		setAutoUpdate(enabled) {
+			paths.update({ autoUpdatePiDev: enabled });
+			config.autoUpdatePiDev = enabled;
+			recent = undefined;
+		},
+		async setProtocol(value, refresh) {
+			if (value === config.defaultProtocol) return;
+			if (!state.snapshot && (!state.root || state.offline)) {
+				paths.update({ defaultProtocol: value });
+				config.defaultProtocol = value;
+				return;
+			}
+			// Keep the active catalog valid until Pi publishes the replacement.
+			pendingProtocol = value;
+			try {
+				if ((await refresh()) && config.defaultProtocol !== value)
+					throw new Error('Protocol change interrupted. Try again.');
+			} finally {
+				pendingProtocol = undefined;
+			}
+		},
+	};
+	const login = `/login ${config.providerId}`;
+	let models: Model<Api>[] = [];
+	let rejected: { id: string; message: string } | undefined;
+
+	function connection(credential?: Credential): Connection | undefined {
+		if (credential) {
+			if (
+				credential.type !== 'api_key' ||
+				!credential.key ||
+				!config.baseUrl ||
+				credential.env?.CPA_BASE_URL !== config.baseUrl
+			)
+				return;
+			return { root: config.baseUrl, key: credential.key };
+		}
+		if (env.CPA_API_KEY && env.CPA_BASE_URL)
+			return { root: rootUrl(env.CPA_BASE_URL), key: env.CPA_API_KEY };
+	}
+
+	function install(root?: string, snapshot?: Snapshot) {
+		recent = undefined;
+		state.root = root;
+		state.snapshot = snapshot;
+		state.error = undefined;
+		state.warning = undefined;
+		models = snapshot ? snapshot.models.map((m) => ({ ...m, provider: config.providerId })) : [];
+	}
+
+	function restore(current: Connection) {
+		if (rejected && rejected.id === credentialId(current)) {
+			install();
+			state.error = rejected.message;
+			return;
+		}
+		const id = identity(config, current);
+		if (state.snapshot?.identity === id) return;
+		const previousError = state.root === current.root ? state.error : undefined;
+		install(current.root);
+		try {
+			const snapshot = readFile(paths.snapshot, snapshotSchema);
+			if (snapshot?.identity !== id) {
+				state.error = previousError;
+				return;
+			}
+			if (snapshot.models.some((m) => m.baseUrl !== endpoint(current.root, m.api)))
+				throw new Error('Unexpected CPA endpoint in models.json.');
+			install(current.root, snapshot);
+		} catch (error) {
+			state.error = `${error instanceof Error ? error.message : String(error)} Run /cpa refresh.`;
+		}
+	}
+
+	function save(result: Discovery, root: string, protocol = config.defaultProtocol) {
+		if (result.catalog) writeFile(paths.catalog, result.catalog);
+		writeFile(paths.snapshot, result.snapshot);
+		if (protocol !== config.defaultProtocol) {
+			paths.update({ defaultProtocol: protocol });
+			config.defaultProtocol = protocol;
+		}
+		install(root, result.snapshot);
+		recent = { snapshot: result.snapshot, pendingLists: result.pendingLists };
+		state.warning = result.warning;
+	}
+
+	const delegate = createProvider<Api>({
+		id: config.providerId,
+		name: config.providerName,
+		models: [],
+		auth: {
+			apiKey: {
+				name: 'CLIProxyAPI API key',
+				async login(interaction) {
+					const saved = config.baseUrl;
+					const address = await interaction.prompt({
+						type: 'text',
+						message: saved ? `CPA root URL (Enter to keep ${saved})` : 'CPA root URL',
+						placeholder: 'http://localhost:8317',
+					});
+					const root = rootUrl(address.trim() || saved || '');
+					const key = (await interaction.prompt({ type: 'secret', message: 'CPA API key' })).trim();
+					if (!key) throw new Error('CPA API key is required');
+					interaction.signal.throwIfAborted();
+					paths.update({ baseUrl: root });
+					config.baseUrl = root;
+					recent = undefined;
+					rejected = undefined;
+					state.error = undefined;
+					return { type: 'api_key', key, env: { CPA_BASE_URL: root } };
+				},
+				async resolve({ credential }) {
+					const current = connection(credential);
+					if (!current || (rejected && rejected.id === credentialId(current))) return;
+					return {
+						auth: { apiKey: current.key },
+						env: { CPA_BASE_URL: current.root },
+						source: credential ? 'Pi login' : 'CPA_API_KEY',
+					};
+				},
+			},
+		},
+		api: {
+			'openai-responses': openAIResponsesApi(),
+			'openai-completions': openAICompletionsApi(),
+			'anthropic-messages': anthropicMessagesApi(),
+			'google-generative-ai': googleGenerativeAIApi(),
+		},
+	});
+
+	function send(
+		requested: Model<Api>,
+		context: TranscriptContext,
+		key: string | undefined,
+		run: (model: Model<Api>) => ReturnType<Provider['stream']>,
+	) {
+		try {
+			const model = models.find((m) => m.id === requested.id);
+			if (!model || requested.provider !== config.providerId)
+				throw new Error(`${requested.id} is not in the current CPA catalog. Run /cpa refresh.`);
+			if (
+				!key ||
+				!state.root ||
+				state.snapshot?.identity !== identity(config, { root: state.root, key })
+			)
+				throw new Error(`CPA credentials changed. Run ${login}.`);
+			checkInput(model, context);
+			return run(model);
+		} catch (error) {
+			return lazyStream(requested, async () => {
+				throw error;
+			});
+		}
+	}
+
+	const provider: Provider = {
+		...delegate,
+		getModels: () => models,
+		getAllModels: () => models,
+		async refreshModels(ctx) {
+			if (!ctx.allowNetwork) {
+				await ctx.publish({
+					update() {
+						const current = connection(ctx.credential);
+						if (current) return restore(current);
+						install();
+						if (ctx.credential) state.error = `CPA address or credential changed. Run ${login}.`;
+					},
+				});
+				return;
+			}
+			if (state.offline) return;
+			// Pi supplies the resolved credential, including our provider-scoped env.
+			const credential = ctx.credential?.type === 'api_key' ? ctx.credential : undefined;
+			const key = credential?.key;
+			const root = credential?.env?.CPA_BASE_URL;
+			if (!key || !root) throw new Error(`Run ${login} to connect CPA.`);
+			const current = { root, key };
+			let lists: Discovery['pendingLists'];
+			if (
+				!ctx.force &&
+				recent &&
+				Date.now() - recent.snapshot.syncedAt < 30_000 &&
+				recent.snapshot.identity === identity(config, current)
+			) {
+				if (!recent.pendingLists) return;
+				lists = recent.pendingLists;
+			}
+			try {
+				// Background sync must not apply an in-progress choice from the settings menu.
+				const protocol = ctx.force ? pendingProtocol : undefined;
+				const settings = protocol === undefined ? config : { ...config, defaultProtocol: protocol };
+				const mode = ctx.force ? 'manual' : 'auto';
+				const result = await discover(
+					settings,
+					current,
+					paths.catalog,
+					protocol === undefined ? mode : 'cached',
+					ctx.signal,
+					lists,
+				);
+				await ctx.publish({ update: () => save(result, root, settings.defaultProtocol) });
+			} catch (error) {
+				if (ctx.signal.aborted) throw error;
+				await ctx.publish({
+					update() {
+						recent = undefined;
+						if (!(error instanceof RejectedCredential)) {
+							state.error = error instanceof Error ? error.message : String(error);
+							return;
+						}
+						install();
+						state.error = `${error.message}. Run ${login}.`;
+						rejected = { id: credentialId(current), message: state.error };
+						let stored: Snapshot | undefined;
+						try {
+							stored = readFile(paths.snapshot, snapshotSchema);
+						} catch {
+							// A corrupt cache cannot be restored and must not block credential invalidation.
+						}
+						if (stored === undefined || stored.identity === identity(config, current))
+							rmSync(paths.snapshot, { force: true });
+					},
+				});
+				throw error;
+			}
+		},
+		stream(model, context, options) {
+			return send(model, context, options?.apiKey, (live) =>
+				delegate.stream(live, context, options),
+			);
+		},
+		streamSimple(model, context, options) {
+			return send(model, context, options?.apiKey, (live) =>
+				delegate.streamSimple(live, context, simpleStreamOptions(live, options)),
+			);
+		},
+	};
+
+	async function bootstrap() {
+		const current = connection();
+		if (!current || state.offline) return;
+		restore(current);
+		if (!state.snapshot) {
+			try {
+				save(await discover(config, current, paths.catalog, 'cached'), current.root);
+			} catch (error) {
+				state.error = error instanceof Error ? error.message : String(error);
+			}
+		}
+	}
+	return { provider, state, bootstrap };
+}

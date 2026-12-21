@@ -1,0 +1,69 @@
+{
+	"name": "@dabblerli/pi-cliproxyapi-provider",
+	"version": "0.1.0",
+	"description": "CLIProxyAPI provider for Pi Coding Agent with automatic model discovery and per-model protocol selection.",
+	"author": "Dabbler",
+	"license": "MIT",
+	"type": "module",
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ADabbler/pi-cliproxyapi-provider.git"
+	},
+	"bugs": {
+		"url": "https://github.com/ADabbler/pi-cliproxyapi-provider/issues"
+	},
+	"homepage": "https://github.com/ADabbler/pi-cliproxyapi-provider#readme",
+	"keywords": [
+		"pi",
+		"pi-package",
+		"pi-extension",
+		"cliproxyapi",
+		"cpa",
+		"provider"
+	],
+	"files": [
+		"src",
+		"README.md",
+		"README.zh-CN.md",
+		"LICENSE",
+		"docs/design.md"
+	],
+	"pi": {
+		"changelogPath": "",
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org"
+	},
+	"scripts": {
+		"format": "biome check --write .",
+		"format:check": "biome format .",
+		"lint": "biome lint .",
+		"typecheck": "tsc --noEmit",
+		"test": "node --test \"test/*.test.ts\"",
+		"test:watch": "node --test --watch \"test/*.test.ts\"",
+		"pack:check": "node scripts/check-package.mjs",
+		"check": "biome ci . && npm run typecheck && npm test && npm run pack:check"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*",
+		"typebox": "*"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@earendil-works/pi-ai": "^1.10.0",
+		"@earendil-works/pi-coding-agent": "^1.10.0",
+		"@earendil-works/pi-tui": "^1.10.0",
+		"@types/node": "^22.20.1",
+		"typebox": "^1.3.27",
+		"typescript": "^7.1.2"
+	}
+}

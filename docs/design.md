@@ -1,0 +1,48 @@
+# How the CLIProxyAPI provider works
+
+## Which models appear in `/model`?
+
+The [Muse list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/musecode/models.go) defines which model IDs the current CPA key can access. Overrides and public references apply only to those IDs.
+
+[Model selection](../src/models.ts) excludes disabled models, models without text output, classifiers, moderation and review models, embeddings and rerankers. Models that generate both text and images require `enabled: true`.
+
+For GPT models routed through Responses, [discovery](../src/discovery.ts) also consults the [Codex list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/codex/models/models.go) when such a model remains after exclusions. When the Codex `slug` matches the Muse `id` exactly, Codex takes precedence for the fields below. Explicit overrides take priority over both sources.
+
+| Pi field             | Muse                       | Codex                        |
+| -------------------- | -------------------------- | ---------------------------- |
+| `contextWindow`      | `limit.context`            | `context_window`             |
+| `maxTokens`          | `limit.output`             | `max_tokens`                 |
+| `input`              | `modalities.input`         | `input_modalities`           |
+| Reasoning and levels | `reasoning` and `variants` | `supported_reasoning_levels` |
+
+Registration requires a protocol, token limits, a supported input type (text or image) and a known value for `reasoning`. Reasoning models also need at least one usable thinking level. Missing prices affect only cost estimates. Excluded models remain visible in `/cpa` with the reason.
+
+## How does the provider choose a protocol?
+
+1. A per-model `api` overrides automatic selection.
+2. The provider checks `owned_by`, then `family`. Channels such as Antigravity serve multiple model families and also need a recognizable ID or display name.
+3. If the channel is inconclusive, the provider uses the reference protocol when the best matches agree.
+4. Unresolved models use `defaultProtocol`. A value of `null` excludes them.
+
+An explicit `reference` selects a specific provider and model ID. An unknown reference excludes the model even if `api` is set. References come from Pi’s built-in catalog and the pi.dev public catalog; pi.dev entries take precedence when both define the same provider and model ID.
+
+Without `reference`, [automatic lookup](../src/references.ts) normalizes case and separators and tries the full CPA ID, the part after the last slash and the display name, then progressively shorter prefixes. It prefers the original vendor. Only exact matches can fill in missing limits, inputs and reasoning settings; shorter matches can still suggest a protocol and price.
+
+## How do protocols affect streaming?
+
+Before sending, the provider checks message inputs against the model’s `input` list. [Pi’s streaming APIs](https://github.com/earendil-works/pi/tree/v1.10.0/packages/ai/src/api) send the original model ID to the configured CPA server. A failed request never switches protocols.
+
+- For **Responses**, Codex flags control grammar tools, tool search and mid-conversation reasoning updates. Tool search also sets `supportsMidConvoSystemMessages` so Pi preserves tools introduced later in the conversation.
+- For **Messages**, the provider enables `forceAdaptiveThinking` only when an exact reference declares it.
+- For **Generative AI**, Pi may send an automatic budget of `-1` for an unfamiliar model ID. If the selected level has an explicit mapping, the [stream adapter](../src/streams.ts) sends that level instead. It preserves explicit budgets and levels.
+
+## When can the provider reuse cached data?
+
+- CPA requests send the configured key as a Bearer token to the configured root and reject redirects. The extension’s `models.json` stores final model definitions and diagnostics. The [provider](../src/provider.ts) restores them only when the provider ID, URL, key, default protocol and model overrides match. A saved key is bound to the URL confirmed at login.
+- `pi-dev.json` stores public references for the installed Pi version. An ETag lets pi.dev confirm that the catalog is current without resending it.
+
+Automatic refreshes reuse CPA results for 30 seconds within a session. With environment credentials, no saved login and no matching cache, the [extension](../src/index.ts) fetches the list before Pi selects the initial CLI model. The first background price check can reuse those responses.
+
+Only the latest refresh can update the saved and active model lists; cancelled or superseded refreshes leave both unchanged. With an active list, changing the default protocol in `/cpa` refreshes CPA models using local references. Cancellation leaves the previous protocol in place.
+
+HTTP 401 or 403 from CPA clears the matching list and blocks that key for the session until the user signs in again. Other CPA errors preserve the list. If pi.dev is unavailable, `/cpa` warns that cached or built-in references are in use.
