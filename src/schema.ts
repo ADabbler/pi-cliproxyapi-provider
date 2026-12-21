@@ -138,17 +138,24 @@ const catalogSchema = T.Record(label, T.Array(reference), strict);
 const publicRow = T.Object({ type: T.Optional(label) });
 const publicRows = T.Record(label, T.Array(publicRow), strict);
 
-export function chatCatalog(value: unknown): PublicCache['data'] {
+export function chatCatalog(value: unknown): { data: PublicCache['data']; skipped: number } {
 	const groups = parse(publicRows, value, 'pi.dev');
-	return Object.fromEntries(
+	let skipped = 0;
+	const data = Object.fromEntries(
 		Object.entries(groups).map(([provider, rows]) => [
 			provider,
-			rows.flatMap((row, index) => {
+			rows.flatMap((row) => {
 				if (row.type !== undefined && row.type !== 'chat') return [];
-				return [parse(reference, row, `pi.dev/${provider}/${index}`)];
+				if (Value.Check(reference, row)) return [row as Static<typeof reference>];
+				skipped++;
+				return [];
 			}),
 		]),
 	);
+	// A schema change must not replace a usable cache with an empty catalog.
+	if (skipped && !Object.values(data).some((rows) => rows.length > 0))
+		throw new Error(`No valid chat entries in pi.dev (${skipped} skipped)`);
+	return { data, skipped };
 }
 
 export const publicCacheSchema = T.Object(

@@ -39,7 +39,7 @@ Before sending, the provider checks message inputs against the model’s `input`
 ## When can the provider reuse cached data?
 
 - CPA requests send the configured key as a Bearer token to the configured root and reject redirects. The extension’s `models.json` stores final model definitions and diagnostics. The [provider](../src/provider.ts) restores them only when the provider ID, URL, key, default protocol and model overrides match.
-- `pi-dev.json` stores chat references for the installed Pi version. The provider validates chat entries, including those without a type, and skips other model types. An ETag lets pi.dev confirm that the catalog is current without resending it.
+- `pi-dev.json` stores chat references for the installed Pi version. The provider validates chat entries, including those without a type, and skips other model types. Entries that fail validation are skipped and counted in the `/cpa` warning; if no chat entry is valid, the update fails and the existing catalog is kept. An ETag lets pi.dev confirm that the catalog is current without resending it.
 
 Automatic refreshes reuse CPA results for 30 seconds within a session. With environment credentials, no saved login and no matching cache, the [extension](../src/index.ts) fetches the list before Pi selects the initial CLI model. The first background price check can reuse those responses.
 

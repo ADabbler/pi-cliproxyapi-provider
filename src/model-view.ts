@@ -43,14 +43,20 @@ export function noCatalog(state: State) {
 	return `Run /login ${state.config.providerId} to connect.`;
 }
 
-export function piDevWarning({ source, updateError, cacheError }: PiDevWarning, theme?: Theme) {
-	const short = updateError && visibleWidth(updateError) <= 40 && !updateError.includes('\n');
-	const issue = updateError ? 'pi.dev update failed' : 'Invalid pi.dev cache';
-	const title = short ? `${issue} (${updateError}).` : `${issue}.`;
-	const lines = [`${title} Using ${source} data and prices.`];
-	if (updateError && !short) lines.push(`Reason: ${updateError}`);
-	if (cacheError) lines.push(`Cache error: ${cacheError}`);
-	const message = lines.join('\n');
+export function piDevWarning(warning: PiDevWarning, theme?: Theme) {
+	let message: string;
+	if ('skipped' in warning) {
+		message = `Skipped ${warning.skipped} invalid pi.dev ${warning.skipped === 1 ? 'entry' : 'entries'}.`;
+	} else {
+		const { source, updateError, cacheError } = warning;
+		const short = updateError && visibleWidth(updateError) <= 40 && !updateError.includes('\n');
+		const issue = updateError ? 'pi.dev update failed' : 'Invalid pi.dev cache';
+		const title = short ? `${issue} (${updateError}).` : `${issue}.`;
+		const lines = [`${title} Using ${source} data and prices.`];
+		if (updateError && !short) lines.push(`Reason: ${updateError}`);
+		if (cacheError) lines.push(`Cache error: ${cacheError}`);
+		message = lines.join('\n');
+	}
 	return theme ? theme.fg('warning', `Warning: ${message}`) : message;
 }
 

@@ -58,29 +58,31 @@ async function list(connection: Connection, path: string, signal: AbortSignal) {
 async function updatePublic(
 	cache: PublicCache | undefined,
 	signal: AbortSignal,
-): Promise<PublicCache> {
+): Promise<{ catalog: PublicCache; skipped: number }> {
 	const response = await fetch(publicAddress, {
 		headers: cache?.etag ? { 'If-None-Match': cache.etag } : {},
 		signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]),
 		redirect: 'error',
 	});
 	const checkedAt = Date.now();
-	if (response.status === 304 && cache) return { ...cache, checkedAt };
+	if (response.status === 304 && cache) return { catalog: { ...cache, checkedAt }, skipped: 0 };
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
-	const data = chatCatalog(await json(response, 'pi.dev'));
+	const { data, skipped } = chatCatalog(await json(response, 'pi.dev'));
 	return {
-		version: PI_AI_VERSION,
-		checkedAt,
-		etag: response.headers.get('etag') ?? undefined,
-		data,
+		catalog: {
+			version: PI_AI_VERSION,
+			checkedAt,
+			etag: response.headers.get('etag') ?? undefined,
+			data,
+		},
+		skipped,
 	};
 }
 
-export interface PiDevWarning {
-	source: 'cached' | 'built-in';
-	updateError?: string;
-	cacheError?: string;
-}
+/** A pi.dev notice for `/cpa`: entries dropped from the saved catalog, or why older references are in use. */
+export type PiDevWarning =
+	| { skipped: number }
+	| { source: 'cached' | 'built-in'; updateError?: string; cacheError?: string };
 
 export interface Discovery {
 	snapshot: Snapshot;
@@ -111,18 +113,22 @@ export async function discover(
 	const updateDue = config.autoUpdatePiDev && (!current || Date.now() - current.checkedAt >= day);
 	let catalog: PublicCache | undefined;
 	let updateError: string | undefined;
+	let skipped = 0;
 	if (mode === 'manual' || (mode === 'auto' && updateDue)) {
 		try {
-			catalog = await updatePublic(current, signal);
+			const updated = await updatePublic(current, signal);
+			catalog = updated.catalog;
+			skipped = updated.skipped;
 		} catch (error) {
 			signal.throwIfAborted();
 			updateError = error instanceof Error ? error.message : String(error);
 		}
 	}
-	const warning: PiDevWarning | undefined =
-		!catalog && (cacheError || updateError)
-			? { source: current ? 'cached' : 'built-in', updateError, cacheError }
-			: undefined;
+	let warning: PiDevWarning | undefined;
+	if (catalog) {
+		if (skipped) warning = { skipped };
+	} else if (cacheError || updateError)
+		warning = { source: current ? 'cached' : 'built-in', updateError, cacheError };
 	const lookup = references((catalog ?? current)?.data);
 	const plan = prepare(muse, config, lookup);
 	const codex = plan.needsCodex

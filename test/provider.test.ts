@@ -5,6 +5,7 @@ import test from 'node:test';
 import { type AuthInteraction, PI_AI_VERSION } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readFile, writeFile } from '../src/config.ts';
+import type { PiDevWarning } from '../src/discovery.ts';
 import { chatCatalog, publicCacheSchema, snapshotSchema } from '../src/schema.ts';
 import {
 	env,
@@ -247,12 +248,12 @@ test('manual updates repair a broken pi.dev cache even with automation disabled'
 	const { models, state } = runtime(dir.directory);
 	await models.refresh();
 	assert.equal(requests.length, 1);
-	assert.ok(state.warning?.cacheError?.includes('pi-dev.json'));
+	assert.ok(fallback(state.warning).cacheError?.includes('pi-dev.json'));
 	assert.ok(state.snapshot?.models.length);
 	const result = await models.refresh({ force: true });
 	assert.equal(result.errors.size, 0);
 	assert.equal(requests.length, 3);
-	assert.ok(state.warning?.updateError?.includes('503'));
+	assert.ok(fallback(state.warning).updateError?.includes('503'));
 	assert.equal(readFileSync(dir.catalog, 'utf8'), '{');
 	fail = false;
 	await models.refresh({ force: true });
@@ -261,23 +262,44 @@ test('manual updates repair a broken pi.dev cache even with automation disabled'
 	assert.equal(models.getModel('cliproxyapi', 'chat')?.api, ref.api);
 });
 
-test('pi.dev validates only chat references and keeps original error locations', () => {
+test('invalid pi.dev chat entries are skipped and reported while valid ones are saved', async (t) => {
+	const dir = sandbox(t);
+	const ref = reference('chat', 'anthropic-messages');
+	intercept(t, (r) =>
+		r.url.startsWith(root)
+			? Response.json({ data: [muse('chat')] })
+			: Response.json({ lab: [ref, { id: 'broken', type: 'chat' }] }),
+	);
+	const { models, state } = runtime(dir.directory);
+	await models.refresh({ force: true });
+	assert.deepEqual(state.warning, { skipped: 1 });
+	assert.deepEqual(readFile(dir.catalog, publicCacheSchema)?.data.lab, [ref]);
+	assert.equal(models.getModel('cliproxyapi', 'chat')?.api, ref.api);
+});
+
+test('pi.dev keeps valid chat references and counts the entries it skips', () => {
 	const chat = { ...reference('lab-model', 'anthropic-messages'), type: 'chat' };
 	const classifier = {
 		id: 'decision-models/groundhog',
 		type: 'classifier',
 		api: 'typesafe-system-one',
 	};
+	const invalid = { ...classifier, type: 'chat' };
 	const catalog = chatCatalog({
-		baseten: [classifier, { ...chat, type: 'image' }, { type: 'video' }, chat],
+		baseten: [classifier, { ...chat, type: 'image' }, { type: 'video' }, invalid, chat],
 	});
-	assert.deepEqual(catalog.baseten, [chat]);
+	assert.deepEqual(catalog, { data: { baseten: [chat] }, skipped: 1 });
 	assert.throws(() => chatCatalog({ '': [chat] }), /pi\.dev/);
 	assert.throws(
-		() => chatCatalog({ baseten: [classifier, { ...classifier, type: 'chat' }] }),
-		/pi\.dev\/baseten\/1.*maxTokens/,
+		() => chatCatalog({ baseten: [invalid] }),
+		/No valid chat entries in pi\.dev \(1 skipped\)/,
 	);
 });
+
+function fallback(warning: PiDevWarning | undefined) {
+	assert.ok(warning && 'source' in warning);
+	return warning;
+}
 
 test('settings preserve overrides and publish the new protocol to Pi and its cache together', async (t) => {
 	const settings = { providerId: 'office', baseUrl: root, models: { hidden: { enabled: false } } };

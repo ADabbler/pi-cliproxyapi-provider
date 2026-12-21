@@ -96,6 +96,13 @@ test('narrow panels show sync warnings and keep the selected model when clearing
 	assert.equal(requests.length, 1);
 });
 
+test('the status page reports skipped pi.dev entries', async (t) => {
+	const { state } = await sample(t);
+	state.warning = { skipped: 2 };
+	const { press } = openPanel(state);
+	assert.match(press(down, enter), /Skipped 2 invalid pi\.dev entries/);
+});
+
 test('the list abbreviates million-token contexts and details retain the exact limit', async (t) => {
 	const limits = [1_000_000, 1_048_576, 1_500_000, 2_097_152, 128_000, 999_499, 999_500];
 	const { state } = await sample(
@@ -187,7 +194,7 @@ test('both manual refresh actions report one pi.dev warning after the loader clo
 	assert.ok(summary);
 	assert.doesNotMatch(summary, /sync complete/i);
 	assert.match(warning[0] ?? '', /Warning: pi\.dev.*built-in/);
-	assert.match(warning[1] ?? '', /Reason: .*example/);
+	assert.match(warning[1] ?? '', /Reason: .*pi\.dev/);
 	await command(state, 'status', ctx);
 	assert.equal(notices[2]?.type, 'info');
 	assert.ok(notices[2]?.message.endsWith(warning.join('\n')));
