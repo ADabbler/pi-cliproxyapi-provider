@@ -13,17 +13,21 @@ import type { TSchema } from 'typebox';
 import { type ConfigFile, configSchema, type Override, type Protocol, parse } from './schema.ts';
 
 export function rootUrl(value: string) {
-	const url = new URL(value);
-	if (
-		!['http:', 'https:'].includes(url.protocol) ||
-		/[?#]/.test(url.href) ||
-		url.username ||
-		url.password
-	) {
-		throw new Error('Enter the CPA HTTP(S) root URL without credentials, query or fragment.');
-	}
+	const url = parseUrl(value);
+	if (!url || !['http:', 'https:'].includes(url.protocol))
+		throw new Error('Enter the CPA root URL starting with http:// or https://.');
+	if (/[?#]/.test(url.href) || url.username || url.password)
+		throw new Error('Enter the CPA root URL without credentials, query or fragment.');
 	const path = url.pathname.replace(/\/+$/, '').replace(/\/+v1(?:beta)?$/i, '');
 	return url.origin + path;
+}
+
+function parseUrl(value: string) {
+	try {
+		return new URL(value);
+	} catch {
+		return undefined;
+	}
 }
 
 export function endpoint(root: string, api: Protocol) {

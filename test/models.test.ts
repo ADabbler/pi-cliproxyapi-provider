@@ -53,9 +53,11 @@ test('config validates addresses, defaults, overrides and unsupported fields', (
 		'http://host/prefix#',
 		'http://user@host',
 		'file:///dir',
+		'localhost:8317',
 	]) {
 		assert.throws(() => rootUrl(bad));
 	}
+	assert.throws(() => rootUrl('example.org'), 'starting with http:// or https://');
 	assert.throws(() => configure({ providerId: 'openai' }));
 	const config = configure(
 		parse(
