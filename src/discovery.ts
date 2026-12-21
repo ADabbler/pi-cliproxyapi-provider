@@ -17,6 +17,8 @@ import {
 const day = 24 * 60 * 60 * 1000;
 const musePath = '/muse-code/models';
 const publicAddress = `https://pi.dev/api/models?types=chat&pi-version=${PI_AI_VERSION}`;
+// Each request gets its own deadline so a slow pi.dev cannot cut short the CPA requests.
+const requestTimeout = 30_000;
 
 export class RejectedCredential extends Error {}
 
@@ -30,11 +32,12 @@ async function json(response: Response, source: string) {
 
 async function list(connection: Connection, path: string, signal: AbortSignal) {
 	let response: Response;
+	const deadline = AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]);
 	try {
 		response = await fetch(connection.root + path, {
 			headers: { Authorization: `Bearer ${connection.key}` },
 			redirect: 'error',
-			signal,
+			signal: deadline,
 		});
 	} catch (cause) {
 		signal.throwIfAborted();
@@ -58,7 +61,7 @@ async function updatePublic(
 ): Promise<PublicCache> {
 	const response = await fetch(publicAddress, {
 		headers: cache?.etag ? { 'If-None-Match': cache.etag } : {},
-		signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+		signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]),
 		redirect: 'error',
 	});
 	const checkedAt = Date.now();
@@ -94,8 +97,7 @@ export async function discover(
 	parent?: AbortSignal,
 	lists?: Discovery['pendingLists'],
 ): Promise<Discovery> {
-	const timeout = AbortSignal.timeout(12000);
-	const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+	const signal = parent ?? new AbortController().signal;
 	const muse =
 		lists?.muse ?? parse(museSchema, await list(connection, musePath, signal), 'Muse').data;
 	let current: PublicCache | undefined;
