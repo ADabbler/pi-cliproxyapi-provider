@@ -96,6 +96,25 @@ test('narrow panels show sync warnings and keep the selected model when clearing
 	assert.equal(requests.length, 1);
 });
 
+test('the list abbreviates million-token contexts and details retain the exact limit', async (t) => {
+	const limits = [1_000_000, 1_048_576, 1_500_000, 2_097_152, 128_000, 999_499, 999_500];
+	const { state } = await sample(
+		t,
+		limits.map((context, i) =>
+			muse(`chat-${i}`, 'community', { limit: { context, output: 8192 } }),
+		),
+	);
+	const { press } = openPanel(state);
+	const rows = press(enter)
+		.split('\n')
+		.filter((line) => line.includes('chat-'));
+	assert.deepEqual(
+		rows.map((line) => line.trim().split(/\s+/).at(-1)),
+		['1M', '1M', '1.5M', '2M', '128K', '999K', '1M'],
+	);
+	assert.match(press(down, enter), /1,048,576 tokens/);
+});
+
 test('paging and searching distinguish models with the same display name', async (t) => {
 	const rows = Array.from({ length: 36 }, (_, i) =>
 		muse(`team-${i}`, 'community', { name: 'Shared', supports_decisions: i >= 19 }),
@@ -103,7 +122,7 @@ test('paging and searching distinguish models with the same display name', async
 	const { state } = await sample(t, rows);
 	const { press } = openPanel(state);
 	const first = press(enter);
-	assert.ok(first.includes('team-0'));
+	assert.ok(first.includes('Shared [team-0]'));
 	const next = press('\x1b[6~');
 	assert.ok(!next.includes('team-0'));
 	assert.ok(press('\x1b[5~').includes('team-0'));
@@ -111,28 +130,6 @@ test('paging and searching distinguish models with the same display name', async
 	for (let i = 0; i < rows.length && !pages.includes('team-35'); i++) pages += press('\x1b[6~');
 	assert.equal(new Set(pages.match(/team-\d+/g)).size, rows.length);
 	assert.ok(press('team-21', enter).includes('team-21'));
-});
-
-test('a superseded manual refresh cannot report the previous catalog as newly synced', async (t) => {
-	const { state } = await sample(t);
-	const notices: string[] = [];
-	const ctx = {
-		mode: 'rpc',
-		modelRegistry: { refresh: async () => ({ aborted: false, errors: new Map() }) },
-		ui: { notify: (_text: string, type: string) => notices.push(type) },
-	} as unknown as ExtensionCommandContext;
-	await command(state, 'refresh', ctx);
-	assert.deepEqual(notices, ['error']);
-});
-
-test('Esc cancels the pending choice and reopens on the saved protocol', (t) => {
-	const defaultProtocol = 'anthropic-messages';
-	const { state } = runtime(sandbox(t, { defaultProtocol }).directory);
-	const { press, actions } = openPanel(state);
-	press(up, up, enter, enter);
-	press(down, esc);
-	press(enter, enter);
-	assert.deepEqual(actions, [{ protocol: defaultProtocol }]);
 });
 
 type CustomFactory = Parameters<ExtensionCommandContext['ui']['custom']>[0];
@@ -194,6 +191,28 @@ test('both manual refresh actions report one pi.dev warning after the loader clo
 	await command(state, 'status', ctx);
 	assert.equal(notices[2]?.type, 'info');
 	assert.ok(notices[2]?.message.endsWith(warning.join('\n')));
+});
+
+test('a superseded manual refresh cannot report the previous catalog as newly synced', async (t) => {
+	const { state } = await sample(t);
+	const notices: string[] = [];
+	const ctx = {
+		mode: 'rpc',
+		modelRegistry: { refresh: async () => ({ aborted: false, errors: new Map() }) },
+		ui: { notify: (_text: string, type: string) => notices.push(type) },
+	} as unknown as ExtensionCommandContext;
+	await command(state, 'refresh', ctx);
+	assert.deepEqual(notices, ['error']);
+});
+
+test('Esc cancels the pending choice and reopens on the saved protocol', (t) => {
+	const defaultProtocol = 'anthropic-messages';
+	const { state } = runtime(sandbox(t, { defaultProtocol }).directory);
+	const { press, actions } = openPanel(state);
+	press(up, up, enter, enter);
+	press(down, esc);
+	press(enter, enter);
+	assert.deepEqual(actions, [{ protocol: defaultProtocol }]);
 });
 
 test('the refresh loader aborts in-flight I/O and leaves the cache alone', async (t) => {

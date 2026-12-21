@@ -122,12 +122,7 @@ function modelIssue(reason: string): [string, string?] {
 	}
 }
 
-function label({ detail, shared }: Entry, query: string, theme: Theme, width: number) {
-	const full = shared ? `${detail.name} · ${detail.id}` : detail.name;
-	const value =
-		(shared && visibleWidth(full) > width) || !full.toLowerCase().includes(query)
-			? detail.id
-			: full;
+function highlight(value: string, query: string, theme: Theme) {
 	if (!query) return value;
 	const start = value.toLowerCase().indexOf(query);
 	if (start < 0) return value;
@@ -139,7 +134,10 @@ function label({ detail, shared }: Entry, query: string, theme: Theme, width: nu
 }
 
 function contextSize(tokens: number) {
-	return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}K`;
+	if (tokens < 1000) return String(tokens);
+	if (tokens < 999_500) return `${Math.round(tokens / 1000)}K`;
+	const million = tokens % 1_048_576 === 0 ? 1_048_576 : 1_000_000;
+	return `${Math.round((tokens / million) * 10) / 10}M`;
 }
 
 export function modelTable(
@@ -191,13 +189,21 @@ export function modelTable(
 			previous = listed;
 		}
 		const active = entries[selected] === entry;
-		const name = label(entry, query, theme, nameWidth - 3);
-		const prefix = active
-			? theme.fg('accent', theme.bold(`→ ${name}`))
-			: `  ${theme.fg('text', name)}`;
+		const { name, id } = detail;
+		const showBoth = entry.shared && visibleWidth(`${name} [${id}]`) <= nameWidth - 3;
+		const showId = entry.shared ? !showBoth : !name.toLowerCase().includes(query);
+		const label = highlight(showId ? id : name, query, theme);
+		const primary = active
+			? theme.fg('accent', theme.bold(`→ ${label}`))
+			: `  ${theme.fg('text', label)}`;
+		const suffix = showBoth ? theme.fg('muted', ` [${highlight(id, query, theme)}]`) : '';
 		const route = model ? protocolNames[model.api] : modelIssue(detail.reason ?? '')[0];
 		const size = model ? contextSize(model.contextWindow) : '';
-		const line = columns(prefix, theme.fg(incomplete(detail) ? 'warning' : 'muted', route), size);
+		const line = columns(
+			primary + suffix,
+			theme.fg(incomplete(detail) ? 'warning' : 'muted', route),
+			size,
+		);
 		rows.push(active && !tiny ? theme.bg('selectedBg', line) : line);
 		if (active && tiny) summary = [route, size].filter(Boolean).join(' · ');
 	}
@@ -242,7 +248,7 @@ export function modelDetails(
 		return;
 	}
 	const { input, output, cacheRead, cacheWrite } = model.cost;
-	view.section(narrow ? 'Prices · USD per 1M tokens' : 'Reference prices · USD per 1M tokens');
+	view.section(narrow ? 'Prices (USD per 1M tokens)' : 'Reference prices (USD per 1M tokens)');
 	if (narrow) {
 		view.pair('input', `$${input}`);
 		view.pair('output', `$${output}`);
