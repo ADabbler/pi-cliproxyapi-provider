@@ -26,8 +26,28 @@ jobs:
           node-version: "24.x"
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Verify the tag matches the tested package
+      - name: Publish or verify the npm package
         run: |
-          version="$(tar -xOf pi-cliproxyapi-provider.tgz package/package.json | jq -r .version)"
-          test "$GITHUB_REF_NAME" = "v$version"
-      - run: npm publish ./pi-cliproxyapi-provider.tgz --access public --provenance
+          package=$(tar -xOf pi-cliproxyapi-provider.tgz package/package.json | jq -r .name)
+          version=$(tar -xOf pi-cliproxyapi-provider.tgz package/package.json | jq -r .version)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package version $version." >&2
+            exit 1
+          fi
+          if npm view "$package@$version" version --json > "$RUNNER_TEMP/npm-version.json"; then
+            expected_integrity="sha512-$(openssl dgst -sha512 -binary pi-cliproxyapi-provider.tgz | openssl base64 -A)"
+            published_integrity=$(npm view "$package@$version" dist.integrity)
+            if [ "$published_integrity" != "$expected_integrity" ]; then
+              echo "$package@$version is already published with a different package." >&2
+              echo "Expected $expected_integrity, found $published_integrity." >&2
+              exit 1
+            fi
+            echo "$package@$version is already published with this build."
+            exit 0
+          fi
+          if ! jq -e '.error.code == "E404"' "$RUNNER_TEMP/npm-version.json" > /dev/null; then
+            echo "The registry did not report $package@$version as missing:" >&2
+            cat "$RUNNER_TEMP/npm-version.json" >&2
+            exit 1
+          fi
+          npm publish ./pi-cliproxyapi-provider.tgz --ignore-scripts --access public --provenance
