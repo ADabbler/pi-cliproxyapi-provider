@@ -18,14 +18,12 @@ export function rootUrl(value: string) {
 		!['http:', 'https:'].includes(url.protocol) ||
 		/[?#]/.test(url.href) ||
 		url.username ||
-		url.password ||
-		/\/v1(?:beta)?\/*$/i.test(url.pathname)
+		url.password
 	) {
-		throw new Error(
-			'Enter the CPA HTTP(S) root URL without credentials, query, fragment, /v1 or /v1beta.',
-		);
+		throw new Error('Enter the CPA HTTP(S) root URL without credentials, query or fragment.');
 	}
-	return url.href.replace(/\/+$/, '');
+	const path = url.pathname.replace(/\/+$/, '').replace(/\/+v1(?:beta)?$/i, '');
+	return url.origin + path;
 }
 
 export function endpoint(root: string, api: Protocol) {
@@ -39,17 +37,24 @@ export function endpoint(root: string, api: Protocol) {
 	}
 }
 
+const defaults = {
+	providerId: 'cliproxyapi',
+	providerName: 'CLIProxyAPI',
+	autoUpdatePiDev: true,
+	defaultProtocol: 'openai-completions',
+} as const;
+
 export function configure(raw: ConfigFile) {
-	const providerId = raw.providerId ?? 'cliproxyapi';
+	const providerId = raw.providerId ?? defaults.providerId;
 	if (getBuiltinProviders().some((id) => id === providerId))
 		throw new Error(`${providerId} is a built-in Pi provider. Choose another providerId.`);
 	return {
 		providerId,
-		providerName: raw.providerName ?? 'CLIProxyAPI',
+		providerName: raw.providerName ?? defaults.providerName,
 		baseUrl: raw.baseUrl === undefined ? undefined : rootUrl(raw.baseUrl),
 		defaultProtocol:
-			raw.defaultProtocol === undefined ? ('openai-completions' as const) : raw.defaultProtocol,
-		autoUpdatePiDev: raw.autoUpdatePiDev ?? true,
+			raw.defaultProtocol === undefined ? defaults.defaultProtocol : raw.defaultProtocol,
+		autoUpdatePiDev: raw.autoUpdatePiDev ?? defaults.autoUpdatePiDev,
 		models: raw.models ?? ({} as Record<string, Override>),
 	};
 }
@@ -97,7 +102,7 @@ export function writeFile(path: string, value: unknown) {
 
 export function files(directory: string) {
 	const path = join(directory, 'config.json');
-	const load = () => readFile(path, configSchema) ?? {};
+	const load = (): ConfigFile => readFile(path, configSchema) ?? { ...defaults, models: {} };
 	return {
 		load,
 		update(changes: ConfigFile) {

@@ -30,18 +30,19 @@ export function muse(id: string, owner = 'community', changes: Partial<Meta> = {
 	};
 }
 
-export function sandbox(t: TestContext, config: ConfigFile = { autoUpdatePiDev: false }) {
+export function sandbox(t: TestContext, config: ConfigFile | null = { autoUpdatePiDev: false }) {
 	const directory = mkdtempSync(join(tmpdir(), 'pi-cpa-'));
 	const paths = files(directory);
 	const settings = join(directory, 'config.json');
-	writeFile(settings, config);
+	const authPath = join(directory, 'auth.json');
+	if (config) writeFile(settings, config);
 	t.after(() => {
-		for (const file of [settings, paths.snapshot, paths.catalog]) {
+		for (const file of [settings, authPath, paths.snapshot, paths.catalog]) {
 			if (existsSync(file)) unlinkSync(file);
 		}
 		rmdirSync(directory);
 	});
-	return { directory, settings, ...paths };
+	return { directory, settings, authPath, ...paths };
 }
 
 export function runtime(

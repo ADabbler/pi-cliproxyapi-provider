@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { type AuthInteraction, PI_AI_VERSION } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readFile, writeFile } from '../src/config.ts';
 import { publicCacheSchema, snapshotSchema } from '../src/schema.ts';
 import {
@@ -26,6 +27,29 @@ function prompts(url: string): AuthInteraction {
 	};
 }
 
+test('first login writes editable defaults and only the API key credential to Pi', async (t) => {
+	const dir = sandbox(t, null);
+	const { provider } = runtime(dir.directory, {});
+	const pi = await ModelRuntime.create({
+		authPath: dir.authPath,
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	pi.registerNativeProvider(provider);
+	await pi.login(provider.id, 'api_key', prompts(`${root}/v1`));
+	assert.deepEqual(JSON.parse(readFileSync(dir.authPath, 'utf8')), {
+		cliproxyapi: { type: 'api_key', key },
+	});
+	assert.deepEqual(dir.load(), {
+		providerId: 'cliproxyapi',
+		providerName: 'CLIProxyAPI',
+		baseUrl: root,
+		autoUpdatePiDev: true,
+		defaultProtocol: 'openai-completions',
+		models: {},
+	});
+});
+
 test('Pi login keeps config, saves the key only with Pi and restores final models offline', async (t) => {
 	const dir = sandbox(t, {
 		providerId: 'home',
@@ -42,13 +66,11 @@ test('Pi login keeps config, saves the key only with Pi and restores final model
 	assert.equal(first.provider.id, 'home');
 	assert.equal(first.provider.name, 'Office');
 	await first.models.login('home', 'api_key', prompts(`${root}/`));
-	assert.deepEqual(await first.credentials.read('home'), {
-		type: 'api_key',
-		key,
-		env: { CPA_BASE_URL: root },
-	});
-	assert.equal(dir.load().baseUrl, root);
-	assert.equal(dir.load().models?.private?.reasoning, false);
+	const saved = dir.load();
+	assert.equal(saved.baseUrl, root);
+	assert.equal(saved.models?.private?.reasoning, false);
+	assert.equal(saved.autoUpdatePiDev, false);
+	assert.equal(saved.defaultProtocol, undefined);
 	assert.equal((await first.models.refresh()).errors.size, 0);
 	assert.deepEqual(
 		requests.map((r) => r.url),
@@ -91,9 +113,9 @@ test('cancelled login and incomplete environment do not save a URL or combine cr
 	assert.equal(requests.length, 0);
 });
 
-test('saved login takes precedence over environment and stops working when root changes', async (t) => {
+test('saved login uses the configured URL and never restores models from another server', async (t) => {
 	const dir = sandbox(t);
-	const requests = server(t, [muse('test')]);
+	const requests = intercept(t, () => Response.json({ data: [muse('test')] }));
 	const first = runtime(dir.directory, {
 		CPA_BASE_URL: 'https://unused.invalid',
 		CPA_API_KEY: randomUUID(),
@@ -103,11 +125,12 @@ test('saved login takes precedence over environment and stops working when root 
 	assert.equal(requests[0]?.url, `${root}/muse-code/models`);
 	writeFile(dir.settings, { ...dir.load(), baseUrl: 'https://new.invalid' });
 	const other = runtime(dir.directory, env, first.credentials);
-	await other.models.refresh();
-	assert.ok(other.state.error);
-	assert.equal(requests.length, 1);
-	assert.equal(await other.models.getAuth('cliproxyapi'), undefined);
+	await other.models.refresh({ allowNetwork: false });
 	assert.equal(other.provider.getModels().length, 0);
+	await other.models.refresh();
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1]?.url, 'https://new.invalid/muse-code/models');
+	assert.equal(requests[1]?.headers.get('authorization'), `Bearer ${key}`);
 });
 
 test('environment bootstrap fetches once and cache-only selection isolates identity and configuration', async (t) => {

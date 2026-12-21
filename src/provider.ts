@@ -70,18 +70,13 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		},
 	};
 	const login = `/login ${config.providerId}`;
+	const keyName = `${config.providerName} API key`;
 	let models: Model<Api>[] = [];
 	let rejected: { id: string; message: string } | undefined;
 
 	function connection(credential?: Credential): Connection | undefined {
 		if (credential) {
-			if (
-				credential.type !== 'api_key' ||
-				!credential.key ||
-				!config.baseUrl ||
-				credential.env?.CPA_BASE_URL !== config.baseUrl
-			)
-				return;
+			if (credential.type !== 'api_key' || !credential.key || !config.baseUrl) return;
 			return { root: config.baseUrl, key: credential.key };
 		}
 		if (env.CPA_API_KEY && env.CPA_BASE_URL)
@@ -139,24 +134,26 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		models: [],
 		auth: {
 			apiKey: {
-				name: 'CLIProxyAPI API key',
+				name: keyName,
 				async login(interaction) {
 					const saved = config.baseUrl;
+					const prompt = `Enter ${config.providerName} root URL`;
 					const address = await interaction.prompt({
 						type: 'text',
-						message: saved ? `CPA root URL (Enter to keep ${saved})` : 'CPA root URL',
-						placeholder: 'http://localhost:8317',
+						message: saved ? `${prompt} (press Enter to keep ${saved})` : prompt,
+						placeholder: saved ? undefined : 'http://localhost:8317',
 					});
 					const root = rootUrl(address.trim() || saved || '');
-					const key = (await interaction.prompt({ type: 'secret', message: 'CPA API key' })).trim();
-					if (!key) throw new Error('CPA API key is required');
+					const input = await interaction.prompt({ type: 'secret', message: `Enter ${keyName}` });
+					const key = input.trim();
+					if (!key) throw new Error(`${keyName} is required`);
 					interaction.signal.throwIfAborted();
 					paths.update({ baseUrl: root });
 					config.baseUrl = root;
 					recent = undefined;
 					rejected = undefined;
 					state.error = undefined;
-					return { type: 'api_key', key, env: { CPA_BASE_URL: root } };
+					return { type: 'api_key', key };
 				},
 				async resolve({ credential }) {
 					const current = connection(credential);
@@ -213,7 +210,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 						const current = connection(ctx.credential);
 						if (current) return restore(current);
 						install();
-						if (ctx.credential) state.error = `CPA address or credential changed. Run ${login}.`;
+						if (ctx.credential) state.error = `Missing CPA address or API key. Run ${login}.`;
 					},
 				});
 				return;

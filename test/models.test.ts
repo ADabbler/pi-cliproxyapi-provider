@@ -45,9 +45,9 @@ function supported(model: StoredModel) {
 
 test('config validates addresses, defaults, overrides and unsupported fields', () => {
 	assert.equal(rootUrl('https://example.org/prefix///'), 'https://example.org/prefix');
+	assert.equal(rootUrl('https://example.org/v1'), 'https://example.org');
+	assert.equal(rootUrl('https://example.org/sub/v1beta/'), 'https://example.org/sub');
 	for (const bad of [
-		'https://example.org/v1',
-		'https://example.org/sub/v1beta/',
 		'http://host?key=a',
 		'http://host?',
 		'http://host/prefix#',

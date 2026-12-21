@@ -12,7 +12,7 @@ This Pi extension connects Pi to one CLIProxyAPI (CPA) server using one API key.
 
 - Honor model overrides and send the original CPA ID, including aliases. Never retry a failed request through a different protocol.
 - Treat `owned_by` and model family as routing hints only. Never infer token limits, inputs or reasoning from name similarity.
-- Save keys only in Pi’s credential store, bound to the confirmed CPA URL. Keep keys out of logs, diagnostics and caches.
+- Save keys only in Pi’s credential store. The configured `baseUrl` determines where the saved key is sent. Keep keys out of logs, diagnostics and caches.
 - Keep browsing and diagnostics local. Reuse recent results for automatic refreshes and fetch a fresh CPA list on manual refresh. Only the latest refresh may update active or saved models.
 
 ## Interface and tests

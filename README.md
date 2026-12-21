@@ -30,7 +30,7 @@ pi update --extensions
 
 ## Quick start
 
-1. In Pi, run `/login cliproxyapi`. Enter the CPA root URL (e.g. `http://localhost:8317`) and an API key. Omit a trailing `/v1` or `/v1beta`.
+1. In Pi, run `/login cliproxyapi`. Enter the CPA root URL (e.g. `http://localhost:8317`) and an API key. The extension removes a trailing `/v1` or `/v1beta`.
 2. Choose a `cliproxyapi` model in `/model`. On models that support reasoning, `/thinking` adjusts the level.
 
 ## Manage models with `/cpa`
@@ -66,7 +66,7 @@ Without a saved login, set both `CPA_BASE_URL` and `CPA_API_KEY`. The provider u
 
 ### Edit `config.json`
 
-The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Keep the `baseUrl` saved at login. Pi stores your key separately in `auth.json`. After editing `config.json`, run `/reload` and open `/model`.
+The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Pi stores your key separately in `auth.json`. After editing `config.json`, run `/reload` and open `/model`.
 
 `models` overrides existing CPA models by full ID. This example routes `claude-sonnet-4-6` through Messages, uses `anthropic/claude-sonnet-4-6` as its reference and hides `deepseek-v4.1-flash`.
 
@@ -87,7 +87,7 @@ The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Keep the 
 }
 ```
 
-`providerName` sets the display name. `providerId` sets the ID in `/login <providerId>` and `<providerId>/<id>`. The panel command remains `/cpa`. Sign in again after changing `providerId` or `baseUrl`.
+`providerName` sets the display name. `providerId` sets the ID in `/login <providerId>` and `<providerId>/<id>`. The panel command remains `/cpa`. Sign in again after changing `providerId`. Changing `baseUrl` sends the saved key to the new server on the next sync.
 
 ### Per-model settings
 

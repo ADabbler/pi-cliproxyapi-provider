@@ -30,7 +30,7 @@ pi update --extensions
 
 ## 快速开始
 
-1. 在 Pi 中执行 `/login cliproxyapi`，输入 CPA 根地址（如 `http://localhost:8317`）和 API Key。地址不要带末尾的 `/v1` 或 `/v1beta`。
+1. 在 Pi 中执行 `/login cliproxyapi`，输入 CPA 根地址（如 `http://localhost:8317`）和 API Key。插件会自动去掉地址末尾的 `/v1` 或 `/v1beta`。
 2. 在 `/model` 中选择 `cliproxyapi` 下的模型。模型支持推理时，可用 `/thinking` 调整档位。
 
 ## 用 `/cpa` 管理模型
@@ -66,7 +66,7 @@ pi update --extensions
 
 ### 编辑 `config.json`
 
-默认路径为 `~/.pi/agent/pi-cliproxyapi-provider/config.json`。请保留登录时写入的 `baseUrl`，密钥由 Pi 单独保存在 `auth.json`。修改 `config.json` 后执行 `/reload`，再打开 `/model`。
+默认路径为 `~/.pi/agent/pi-cliproxyapi-provider/config.json`。密钥由 Pi 单独保存在 `auth.json`。修改 `config.json` 后执行 `/reload`，再打开 `/model`。
 
 `models` 用完整的 CPA 模型 ID 覆盖已有模型的设置。下例让 `claude-sonnet-4-6` 使用 Messages 协议，以 `anthropic/claude-sonnet-4-6` 作为参考模型，并隐藏 `deepseek-v4.1-flash`。
 
@@ -87,7 +87,7 @@ pi update --extensions
 }
 ```
 
-`providerName` 只控制显示名称。`providerId` 用于登录（`/login <providerId>`）和指定模型（`<providerId>/<模型 ID>`），管理命令始终是 `/cpa`。修改 `providerId` 或 `baseUrl` 后需重新登录。
+`providerName` 只控制显示名称。`providerId` 用于登录（`/login <providerId>`）和指定模型（`<providerId>/<模型 ID>`），管理命令始终是 `/cpa`。修改 `providerId` 后需重新登录。修改 `baseUrl` 后，下次同步会将已保存的密钥发送到新地址。
 
 ### 单独配置模型
 
