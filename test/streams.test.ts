@@ -20,6 +20,7 @@ const context: Context = {
 			name: 'echo',
 			description: 'Return text',
 			parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+			constrainedSampling: { type: 'json_schema', strict: 'prefer' },
 		},
 	],
 };
@@ -40,12 +41,18 @@ const routes = [
 	},
 ];
 async function setup(t: TestContext) {
-	const dir = sandbox(t);
+	const dir = sandbox(t, {
+		autoUpdatePiDev: false,
+		models: { 'team-alias': { reference: 'google/gemini-helium' } },
+	});
 	const rows = routes.map((r) => muse(r.id, r.channel));
 	rows.push(
+		muse('claude-opus-5-6', 'anthropic'),
 		muse('gemini-2.5-pro', 'gemini'),
-		muse('gemini-3-flash', 'gemini'),
+		muse('gemini-heliumx-high', 'gemini'),
 		muse('gemini-helium-high', 'gemini', { variants: { high: {} } }),
+		muse('gemini-helium-tiered-high', 'gemini'),
+		muse('display-alias', 'gemini', { name: 'Gemini Helium(high)' }),
 		muse('team-alias', 'gemini'),
 		muse('text', 'plugin', { modalities: { input: ['text'] } }),
 	);
@@ -226,8 +233,12 @@ for (const route of routes) {
 			route.header === 'authorization' ? `Bearer ${key}` : key,
 		);
 		const body = (await request.json()) as Record<string, unknown>;
-		if (route.header === 'x-goog-api-key') assert.equal(url.searchParams.get('alt'), 'sse');
-		else assert.equal(body.model, route.id);
+		if (route.header === 'x-goog-api-key') {
+			assert.equal(url.searchParams.get('alt'), 'sse');
+			assert.partialDeepStrictEqual(body, {
+				toolConfig: { functionCallingConfig: { mode: 'VALIDATED' } },
+			});
+		} else assert.equal(body.model, route.id);
 		if (route.channel === 'claude') {
 			assert.equal(url.searchParams.get('beta'), 'true');
 			assert.deepEqual(body.output_config, { effort: 'high' });
@@ -273,53 +284,71 @@ for (const route of routes) {
 			.streamSimple(model, updated, { fetch: follow.fetch, maxRetries: 0 })
 			.result();
 		assert.equal(response.stopReason, 'stop', response.errorMessage);
-		assert.ok((await follow.requests[0]?.text())?.includes('tool-returned-value'));
+		const [request] = follow.requests;
+		assert.ok(request);
+		const body = await request.text();
+		assert.ok(body.includes('tool-returned-value'));
+		if (route.header === 'x-goog-api-key') {
+			assert.partialDeepStrictEqual(JSON.parse(body), {
+				contents: [
+					{ parts: [{ functionCall: { id: block.id } }] },
+					{ parts: [{ functionResponse: { id: block.id } }] },
+				],
+			});
+		}
 	});
 }
 
-test('Generative AI honors mapped levels for unfamiliar IDs and preserves Pi budgets and levels', async (t) => {
+test('Gemini aliases inherit protocol flags from IDs, display names and explicit references', async (t) => {
 	const { models, get } = await setup(t);
-	for (const [id, level, expected] of [
-		['gemini-helium', 'low', { thinkingLevel: 'LOW' }],
-		['gemini-helium', 'high', { thinkingLevel: 'HIGH' }],
-		['gemini-helium-high', 'high', { thinkingLevel: 'HIGH' }],
-		['team-alias', 'low', { thinkingLevel: 'LOW' }],
-		['gemini-2.5-pro', 'low', { thinkingBudget: 2048 }],
-		['gemini-3-flash', 'high', { thinkingLevel: 'HIGH' }],
+	const high = get('gemini-helium-high');
+	assert.deepEqual(high.compat, get('gemini-helium').compat);
+	assert.deepEqual(get('display-alias').compat, high.compat);
+	assert.equal(high.thinkingLevelMap?.low, null);
+	assert.equal(get('gemini-heliumx-high').compat, undefined);
+	assert.deepEqual(get('team-alias').compat, high.compat);
+	for (const [id, budget, thinkingConfig] of [
+		['gemini-helium-tiered-high', undefined, { thinkingLevel: 'HIGH' }],
+		['team-alias', 1234, { thinkingLevel: 'HIGH' }],
+		['gemini-heliumx-high', undefined, { thinkingBudget: -1 }],
+		['gemini-2.5-pro', 1234, { thinkingBudget: 1234 }],
 	] as const) {
 		const { fetch, requests } = capture();
 		const result = await models
 			.streamSimple(get(id), context, {
 				fetch,
-				reasoning: level,
+				reasoning: 'high',
+				thinkingBudgets: { high: budget },
 				maxRetries: 0,
-				onPayload(payload, model) {
-					assert.equal(model.id, id);
-					const current = payload as { config: { thinkingConfig: unknown } };
-					assert.deepEqual(current.config.thinkingConfig, { includeThoughts: true, ...expected });
-					return { ...current, config: { ...current.config, temperature: 0.49 } };
-				},
 			})
 			.result();
 		assert.equal(result.stopReason, 'stop', result.errorMessage);
+		assert.ok(requests[0]?.url.includes(`/models/${id}:`));
 		assert.partialDeepStrictEqual(await requests[0]?.json(), {
-			generationConfig: { temperature: 0.49, thinkingConfig: expected },
+			generationConfig: { thinkingConfig },
 		});
 	}
-	for (const thinkingBudget of [1234, -1]) {
-		const { fetch, requests } = capture();
-		const result = await models
-			.streamSimple(get('gemini-helium'), context, {
-				fetch,
-				reasoning: 'low',
-				thinkingBudgets: { low: thinkingBudget },
-			})
-			.result();
-		assert.equal(result.stopReason, 'stop', result.errorMessage);
-		assert.partialDeepStrictEqual(await requests[0]?.json(), {
-			generationConfig: { thinkingConfig: { thinkingBudget } },
-		});
-	}
+});
+
+test('Claude 5.6 sends per-message effort and strict tools without temperature', async (t) => {
+	const { models, get } = await setup(t);
+	const { fetch, requests } = capture();
+	const result = await models
+		.streamSimple(get('claude-opus-5-6'), context, {
+			fetch,
+			reasoning: 'high',
+			temperature: 0.4,
+			maxRetries: 0,
+		})
+		.result();
+	assert.equal(result.stopReason, 'stop', result.errorMessage);
+	const body = await requests[0]?.json();
+	assert.ok(body && typeof body === 'object' && !('temperature' in body));
+	assert.partialDeepStrictEqual(body, {
+		thinking: { type: 'adaptive' },
+		messages: [{ role: 'system', output_config: { effort: 'high' } }],
+		tools: [{ name: 'echo', strict: true }],
+	});
 });
 
 test('Responses flags control the wire format of grammar, tool search and effort updates', async (t) => {

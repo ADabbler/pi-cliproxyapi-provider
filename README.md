@@ -91,13 +91,13 @@ The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Pi stores
 
 ### Per-model settings
 
-Each model entry in `models` only needs the fields you want to override. Omitted fields keep the values discovered from CPA. The fields match [Pi model configuration](https://docs.pi.dev/latest/models-configuration#models).
+Each model entry in `models` only needs the fields you want to override. The provider fills in omitted fields from CPA and matching [Pi models](https://docs.pi.dev/latest/models-configuration#models).
 
 | Field              | Value               | Description                                                                                                                                                                                                                                     |
 | ------------------ | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`          | boolean             | `false` hides a model. Set `true` to include chat models excluded by name or ID, or models that generate both text and images.                                                                                                                  |
 | `api`              | protocol            | Overrides [automatic protocol selection](docs/design.md). See the protocol table below.                                                                                                                                                         |
-| `reference`        | `provider/model-id` | Pi model from Pi’s built-in catalog or the pi.dev public catalog, used for missing capabilities and price estimates. CPA receives the original ID. An unknown reference keeps the model out of `/model`.                                        |
+| `reference`        | `provider/model-id` | For an unrecognized alias, specify a Pi model to supply missing capabilities, protocol settings and prices. CPA receives the original ID. An unknown reference keeps the model out of `/model`.                                                 |
 | `input`            | array               | Input types the model accepts: `text` and/or `image`.                                                                                                                                                                                           |
 | `contextWindow`    | integer             | Context window in tokens.                                                                                                                                                                                                                       |
 | `maxTokens`        | integer             | Maximum output tokens.                                                                                                                                                                                                                          |

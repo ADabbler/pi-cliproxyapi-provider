@@ -1,6 +1,6 @@
 import type { ModelCost, ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
-import { type Protocol, type PublicCache, protocols } from './schema.ts';
+import { type Protocol, type PublicCache, protocols, type StoredModel } from './schema.ts';
 
 interface Reference {
 	id: string;
@@ -13,7 +13,7 @@ interface Reference {
 	thinkingLevelMap?: ThinkingLevelMap;
 	contextWindow: number;
 	maxTokens: number;
-	adaptive: boolean;
+	compat?: StoredModel['compat'];
 	source: string;
 }
 export interface Match {
@@ -65,21 +65,11 @@ export function references(data: PublicCache['data'] = {}, includeBuiltins = tru
 		}
 	}
 	for (const [provider, entries] of Object.entries(data)) {
-		for (const m of entries)
-			add({ ...m, provider, source: 'pi.dev', adaptive: m.compat?.forceAdaptiveThinking === true });
+		for (const m of entries) add({ ...m, provider, source: 'pi.dev' });
 	}
 	if (includeBuiltins) {
 		for (const provider of getBuiltinProviders()) {
-			for (const m of getBuiltinModels(provider)) {
-				add({
-					...m,
-					source: 'Pi',
-					adaptive:
-						m.api === 'anthropic-messages' &&
-						(m.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking ===
-							true,
-				});
-			}
+			for (const m of getBuiltinModels(provider)) add({ ...m, source: 'Pi' });
 		}
 	}
 	return (id: string, name: string, reference?: string): Match | undefined => {
@@ -90,8 +80,8 @@ export function references(data: PublicCache['data'] = {}, includeBuiltins = tru
 		const names = [...new Set([id, leaf(id), name].map(normalized))];
 		const bases = new Set<string>();
 		for (const token of names) {
-			for (let i = token.lastIndexOf('-'); i > 0; i = token.lastIndexOf('-', i - 1)) {
-				bases.add(token.slice(0, i));
+			for (const boundary of token.matchAll(/[^\p{L}\p{N}]+/gu)) {
+				if (boundary.index > 0) bases.add(token.slice(0, boundary.index));
 			}
 		}
 		const prefixes = [...bases].sort((a, b) => b.length - a.length);

@@ -98,13 +98,25 @@ const codexRow = T.Object({
 export const codexSchema = T.Object({ models: T.Array(codexRow) });
 export type Codex = Static<typeof codexRow>;
 
+export const googleCompat = {
+	thinkingConfig: T.Enum(['level', 'budget'] as const),
+	requiresToolCallId: T.Boolean(),
+	supportsStrictMode: T.Boolean(),
+};
+export const anthropicCompat = {
+	forceAdaptiveThinking: T.Boolean(),
+	supportsTemperature: T.Boolean(),
+	supportsMidConvoEffort: T.Boolean(),
+	supportsMidConvoSystemMessages: T.Boolean(),
+	supportsMidConvoToolChanges: T.Boolean(),
+	supportsStrictTools: T.Boolean(),
+};
 const compat = T.Partial(
 	T.Object({
+		...googleCompat,
+		...anthropicCompat,
 		supportsOpenAIGrammarTools: T.Boolean(),
 		supportsToolSearch: T.Boolean(),
-		supportsMidConvoSystemMessages: T.Boolean(),
-		supportsMidConvoEffort: T.Boolean(),
-		forceAdaptiveThinking: T.Boolean(),
 	}),
 	strict,
 );
@@ -136,7 +148,7 @@ const reference = T.Object({
 	name: label,
 	api: label,
 	...fields,
-	compat: T.Optional(T.Object({ forceAdaptiveThinking: T.Optional(T.Boolean()) })),
+	compat: T.Optional(T.Partial(T.Object({ ...googleCompat, ...anthropicCompat }))),
 });
 const catalogSchema = T.Record(label, T.Array(reference), strict);
 const publicRow = T.Object({ type: T.Optional(label) });

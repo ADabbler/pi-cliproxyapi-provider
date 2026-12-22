@@ -21,7 +21,6 @@ import {
 } from './config.ts';
 import { type Discovery, discover, RejectedCredential } from './discovery.ts';
 import { type Protocol, type Snapshot, snapshotSchema } from './schema.ts';
-import { checkInput, simpleStreamOptions } from './streams.ts';
 
 export interface State {
 	config: Config;
@@ -32,6 +31,21 @@ export interface State {
 	offline: boolean;
 	setAutoUpdate(enabled: boolean): void;
 	setProtocol(value: Protocol | null, refresh: () => Promise<boolean>): Promise<void>;
+}
+
+function checkInput(model: Model<Api>, context: TranscriptContext) {
+	for (const message of context.messages) {
+		if (message.role !== 'user' && message.role !== 'toolResult') continue;
+		const blocks = message.content;
+		if (typeof blocks === 'string') {
+			if (!model.input.includes('text')) throw new Error(`${model.id} does not accept text`);
+			continue;
+		}
+		for (const part of blocks) {
+			if (!model.input.includes(part.type))
+				throw new Error(`${model.id} does not accept ${part.type} input`);
+		}
+	}
 }
 
 export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
@@ -266,7 +280,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		},
 		streamSimple(model, context, options) {
 			return send(model, context, options?.apiKey, (live) =>
-				delegate.streamSimple(live, context, simpleStreamOptions(live, options)),
+				delegate.streamSimple(live, context, options),
 			);
 		},
 	};

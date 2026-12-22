@@ -2,8 +2,10 @@ import type { ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai
 import { type Config, endpoint } from './config.ts';
 import type { Lookup, Match } from './references.ts';
 import {
+	anthropicCompat,
 	type Codex,
 	type Diagnosis,
+	googleCompat,
 	levels,
 	type Muse,
 	type Override,
@@ -134,17 +136,38 @@ function efforts(
 	return { ...map, ...user.thinkingLevelMap };
 }
 
-function compatibility(plan: Route, codex?: Codex) {
-	const compat: NonNullable<StoredModel['compat']> = {};
-	if (plan.api === 'anthropic-messages' && plan.match?.exact && plan.match.ref.adaptive)
-		compat.forceAdaptiveThinking = true;
-	if (plan.useCodex) {
-		// Without this flag Pi folds later tool declarations into the initial system message.
-		if (codex?.supports_search_tool) compat.supportsMidConvoSystemMessages = true;
-		if (codex?.supports_openai_grammar_tools) compat.supportsOpenAIGrammarTools = true;
-		if (codex?.supports_search_tool) compat.supportsToolSearch = true;
-		if (codex?.supports_reasoning_effort_updates) compat.supportsMidConvoEffort = true;
+type Compat = NonNullable<StoredModel['compat']>;
+
+function copyFlags<K extends keyof Compat>(
+	target: Compat,
+	source: Compat,
+	fields: Record<K, unknown>,
+) {
+	for (const key of Object.keys(fields) as K[]) {
+		if (source[key] !== undefined) target[key] = source[key];
 	}
+}
+
+function compatibility({ api, match }: Route, codex?: Codex) {
+	const compat: Compat = {};
+	const ref = match?.ref;
+	if (ref?.compat) {
+		if (
+			api === 'google-generative-ai' &&
+			(ref.api === 'google-generative-ai' || ref.api === 'google-vertex')
+		) {
+			copyFlags(compat, ref.compat, googleCompat);
+		} else if (api === 'anthropic-messages' && match?.exact && ref.api === api) {
+			copyFlags(compat, ref.compat, anthropicCompat);
+		}
+	}
+	if (codex?.supports_search_tool) {
+		// Without this flag Pi folds later tool declarations into the initial system message.
+		compat.supportsMidConvoSystemMessages = true;
+		compat.supportsToolSearch = true;
+	}
+	if (codex?.supports_openai_grammar_tools) compat.supportsOpenAIGrammarTools = true;
+	if (codex?.supports_reasoning_effort_updates) compat.supportsMidConvoEffort = true;
 	return Object.keys(compat).length ? compat : undefined;
 }
 

@@ -144,7 +144,7 @@ test('model family, channel and per-ID choices have priority over defaults', () 
 			['openai-completions', '/v1'],
 		],
 	);
-	assert.equal(models[2]?.compat?.forceAdaptiveThinking, true);
+	assert.deepEqual(models[2]?.compat, { forceAdaptiveThinking: true });
 	assert.equal(
 		prepare(
 			[muse('gpt-6', 'codex')],
@@ -175,7 +175,7 @@ test('aliases, display names and longest suffix matches retain the actual CPA li
 	const alias = models[1];
 	assert.ok(alias);
 	assert.equal(alias.contextWindow, 131072);
-	assert.equal(alias.compat?.forceAdaptiveThinking, true);
+	assert.deepEqual(alias.compat, { forceAdaptiveThinking: true });
 	assert.ok(supported(alias).includes('high'));
 	assert.ok(supported(alias).includes('max'));
 	assert.equal(models[2]?.api, 'openai-completions');

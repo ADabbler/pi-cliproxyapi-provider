@@ -24,17 +24,19 @@ Registration requires a protocol, token limits, a supported input type (text or 
 3. If the channel is inconclusive, the provider uses the reference protocol when the best matches agree.
 4. Unresolved models use `defaultProtocol`. A value of `null` excludes them.
 
-An explicit `reference` selects a specific provider and model ID. An unknown reference excludes the model even if `api` is set. References come from Pi’s built-in catalog and the pi.dev public catalog; pi.dev entries take precedence when both define the same provider and model ID.
+An explicit `reference` selects a specific provider and model ID. An unknown reference excludes the model even if `api` is set. When Pi’s built-in catalog and pi.dev list the same provider and model ID, the provider uses the pi.dev entry without merging fields from the built-in entry.
 
-Without `reference`, [automatic lookup](../src/references.ts) normalizes case and separators and tries the full CPA ID, the part after the last slash and the display name, then progressively shorter prefixes. It prefers the original vendor. Only exact matches can fill in missing limits, inputs and reasoning settings; shorter matches can still suggest a protocol and price.
+Without `reference`, [automatic lookup](../src/references.ts) normalizes case and separators, then checks the full CPA ID, the part after the last slash and the display name. If none match, it tries prefixes from longest to shortest at boundaries such as spaces, hyphens and parentheses. For each candidate, it prefers the original vendor.
+
+Both exact and prefix matches can suggest a protocol and price. Only exact matches can fill in missing token limits, input types, reasoning support and available thinking levels.
 
 ## How do protocols affect streaming?
 
-Before sending, the provider checks message inputs against the model’s `input` list. [Pi’s streaming APIs](https://github.com/earendil-works/pi/tree/v1.10.0/packages/ai/src/api) send the original model ID to the configured CPA server. A failed request never switches protocols.
+Before sending, the provider checks message inputs against the model’s `input` list. [Pi’s streaming APIs](https://github.com/earendil-works/pi/tree/main/packages/ai/src/api) send the original model ID to the configured CPA server. A failed request never switches protocols.
 
 - For **Responses**, Codex flags control grammar tools, tool search and mid-conversation reasoning updates. Tool search also sets `supportsMidConvoSystemMessages` so Pi preserves tools introduced later in the conversation.
-- For **Messages**, the provider enables `forceAdaptiveThinking` only when an exact reference declares it.
-- For **Generative AI**, Pi may send an automatic budget of `-1` for an unfamiliar model ID. If the selected level has an explicit mapping, the [stream adapter](../src/streams.ts) sends that level instead. It preserves explicit budgets and levels.
+- For **Messages**, the provider copies compatibility flags only from an exact Anthropic match. These flags cover adaptive thinking, temperature support, strict tools and changes to effort, system messages and tools during a conversation.
+- For **Generative AI**, the provider copies `thinkingConfig`, `requiresToolCallId` and `supportsStrictMode` when present on an exact or prefix match from Google Generative AI or Vertex. For example, `gemini-helium-tiered-high` inherits the flags declared by `gemini-helium`. The suffix does not determine reasoning support or select a level.
 
 ## When can the provider reuse cached data?
 

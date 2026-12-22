@@ -29,7 +29,7 @@ npm run check
 | Configuration and schemas                   | `src/config.ts`, `src/schema.ts`                         | `test/models.test.ts`   |
 | Model discovery, routing, and overrides     | `src/models.ts`, `src/discovery.ts`, `src/references.ts` | `test/models.test.ts`   |
 | Provider, credentials, caching, and refresh | `src/provider.ts`, `src/index.ts`                        | `test/provider.test.ts` |
-| Stream adapters                             | `src/streams.ts`                                         | `test/streams.test.ts`  |
+| Input validation and streaming              | `src/provider.ts`                                        | `test/streams.test.ts`  |
 | Commands and management panel               | `src/ui.ts`, `src/panel.ts`, `src/model-view.ts`         | `test/ui.test.ts`       |
 
 Tests use `node:test`, synthetic CPA responses and temporary Pi directories. Add coverage for new behavior and its failure or cancellation paths. Do not call a live CPA server from the test suite.
