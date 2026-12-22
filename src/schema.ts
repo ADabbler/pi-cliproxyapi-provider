@@ -120,27 +120,27 @@ const compat = T.Partial(
 	}),
 	strict,
 );
+const descriptor = { id: label, name: T.Optional(label) };
 const model = T.Object(
-	{ id: label, name: label, api: protocol, baseUrl: label, ...fields, compat: T.Optional(compat) },
+	{ ...descriptor, api: protocol, ...fields, cost: T.Optional(cost), compat: T.Optional(compat) },
 	strict,
 );
 export type StoredModel = Static<typeof model>;
-const diagnosis = T.Object(
+const excluded = T.Object({ ...descriptor, reason: label }, strict);
+export const snapshotSchema = T.Object(
 	{
-		id: label,
-		name: label,
-		route: T.String(),
-		price: T.String(),
-		reason: T.Optional(label),
+		fingerprint: T.String({ pattern: '^[0-9a-f]{64}$' }),
+		syncedAt: positive,
+		models: T.Refine(
+			T.Array(T.Union([model, excluded])),
+			(entries) => new Set(entries.map((entry) => entry.id)).size === entries.length,
+			() => 'contains duplicate model IDs',
+		),
 	},
 	strict,
 );
-export type Diagnosis = Static<typeof diagnosis>;
-export const snapshotSchema = T.Object(
-	{ identity: label, syncedAt: positive, models: T.Array(model), details: T.Array(diagnosis) },
-	strict,
-);
 export type Snapshot = Static<typeof snapshotSchema>;
+export type CatalogEntry = Snapshot['models'][number];
 
 const reference = T.Object({
 	type: T.Optional(T.Literal('chat')),

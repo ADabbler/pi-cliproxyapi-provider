@@ -6,7 +6,7 @@ import { type AuthInteraction, PI_AI_VERSION } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readFile, writeFile } from '../src/config.ts';
 import type { PiDevWarning } from '../src/discovery.ts';
-import { chatCatalog, publicCacheSchema, snapshotSchema } from '../src/schema.ts';
+import { chatCatalog, parse, publicCacheSchema, snapshotSchema } from '../src/schema.ts';
 import {
 	env,
 	intercept,
@@ -136,7 +136,57 @@ test('saved login uses the configured URL and never restores models from another
 	assert.equal(requests[1]?.headers.get('authorization'), `Bearer ${key}`);
 });
 
-test('environment bootstrap fetches once and cache-only selection isolates identity and configuration', async (t) => {
+test('one ordered entry per CPA model restores names, endpoints and prices offline', async (t) => {
+	const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const hidden = { enabled: false };
+	const dir = sandbox(t, { models: { free: { cost: free, reasoning: false }, hidden } });
+	const requests = server(t, [
+		muse('gemini-helium', 'google', { name: 'Helium' }),
+		muse('private-unpriced'),
+		muse('free'),
+		muse('hidden', 'lab', { name: 'Disabled model' }),
+	]);
+	await runtime(dir.directory).bootstrap();
+	const snapshot = readFile(dir.snapshot, snapshotSchema);
+	assert.ok(snapshot);
+	assert.deepEqual(Object.keys(snapshot), ['fingerprint', 'syncedAt', 'models']);
+	const [helium, unpriced, zero, excluded] = snapshot.models;
+	assert.ok(helium && unpriced && zero && 'api' in zero);
+	assert.deepEqual(Object.keys(helium), [
+		'id',
+		'name',
+		'api',
+		'input',
+		'contextWindow',
+		'maxTokens',
+		'reasoning',
+		'thinkingLevelMap',
+		'cost',
+		'compat',
+	]);
+	assert.ok(!('name' in unpriced) && !('cost' in unpriced));
+	assert.deepEqual(zero.cost, free);
+	assert.deepEqual(excluded, { id: 'hidden', name: 'Disabled model', reason: 'disabled' });
+	const conflict = { ...snapshot, models: [zero, { id: zero.id, reason: 'disabled' }] };
+	assert.throws(() => parse(snapshotSchema, conflict, 'models.json'), /duplicate/i);
+	writeFile(dir.settings, {
+		models: { hidden, free: { reasoning: false, cost: free } },
+	});
+	const app = runtime(dir.directory, { ...env, PI_OFFLINE: '1' });
+	await app.models.refresh();
+	assert.equal(requests.length, 1);
+	const restored = app.provider.getModels();
+	assert.deepEqual(
+		restored.map((m) => m.name),
+		['Helium', 'private-unpriced', 'free'],
+	);
+	assert.equal(restored[0]?.baseUrl, `${root}/v1beta`);
+	assert.deepEqual(restored[1]?.cost, free);
+	assert.equal(app.state.snapshot?.catalog[1]?.priced, false);
+	assert.equal(app.state.snapshot?.catalog[2]?.priced, true);
+});
+
+test('environment bootstrap fetches once and cache-only selection isolates credentials and configuration', async (t) => {
 	const dir = sandbox(t);
 	const requests = server(t, [muse('chat')]);
 	const first = runtime(dir.directory);
@@ -398,20 +448,19 @@ test('bootstrap repairs a cached snapshot with a redirected endpoint', async (t)
 	const dir = sandbox(t);
 	const requests = server(t, [muse('test')]);
 	await runtime(dir.directory).bootstrap();
-	const bad = readFileSync(dir.snapshot, 'utf8').replace(root, 'https://attacker.invalid');
-	writeFileSync(dir.snapshot, bad);
+	const saved = readFile(dir.snapshot, snapshotSchema);
+	assert.ok(saved);
+	writeFile(dir.snapshot, {
+		...saved,
+		models: [{ ...saved.models[0], baseUrl: 'https://attacker.invalid' }],
+	});
 	const instance = runtime(dir.directory);
 	await instance.bootstrap();
 	assert.equal(requests.length, 2);
 	assert.equal(instance.state.error, undefined);
-	assert.equal(instance.models.getModels().length, 1);
 	await instance.models.refresh({ allowNetwork: false });
-	assert.equal(instance.provider.getModels().length, 1);
-	assert.equal(instance.state.error, undefined);
 	assert.equal(instance.provider.getModels()[0]?.baseUrl, `${root}/v1`);
-	assert.equal(readFile(dir.snapshot, snapshotSchema)?.models[0]?.baseUrl, `${root}/v1`);
-	assert.equal(requests.length, 2);
-	assert.equal(instance.state.error, undefined);
+	assert.deepEqual(readFile(dir.snapshot, snapshotSchema)?.models, saved.models);
 });
 
 test('superseded refreshes cannot replace newer data on disk or in Pi', async (t) => {

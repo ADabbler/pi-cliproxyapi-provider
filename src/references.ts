@@ -14,7 +14,6 @@ interface Reference {
 	contextWindow: number;
 	maxTokens: number;
 	compat?: StoredModel['compat'];
-	source: string;
 }
 export interface Match {
 	ref: Reference;
@@ -65,11 +64,11 @@ export function references(data: PublicCache['data'] = {}, includeBuiltins = tru
 		}
 	}
 	for (const [provider, entries] of Object.entries(data)) {
-		for (const m of entries) add({ ...m, provider, source: 'pi.dev' });
+		for (const m of entries) add({ ...m, provider });
 	}
 	if (includeBuiltins) {
 		for (const provider of getBuiltinProviders()) {
-			for (const m of getBuiltinModels(provider)) add({ ...m, source: 'Pi' });
+			for (const m of getBuiltinModels(provider)) add(m);
 		}
 	}
 	return (id: string, name: string, reference?: string): Match | undefined => {

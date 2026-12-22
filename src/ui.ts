@@ -21,7 +21,7 @@ export function completions(state: State, prefix: string): AutocompleteItem[] | 
 	let items: AutocompleteItem[];
 	if (prefix.startsWith('show ')) {
 		const query = prefix.slice(5);
-		const details = state.snapshot?.details ?? [];
+		const details = state.snapshot?.catalog ?? [];
 		if (details.some((d) => d.id === query)) return null;
 		items = details
 			.filter((d) => matches(d, query))
@@ -57,7 +57,7 @@ function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boo
 			const label = error ? 'Last successful sync' : 'Last synced';
 			lines.push(color(ctx, 'muted', `${label} ${syncTime(snapshot.syncedAt, true)}`));
 		}
-		const notListed = snapshot.details.length - snapshot.models.length;
+		const notListed = snapshot.catalog.length - snapshot.models.length;
 		if (notListed && (!refreshed || !snapshot.models.length)) {
 			const hint = ctx.mode === 'tui' ? 'see /cpa → Models' : 'use /cpa show <model ID>';
 			lines.push(color(ctx, 'muted', `${notListed} not listed in /model (${hint})`));
@@ -78,18 +78,17 @@ function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boo
 function describe(state: State, id: string, interactive: boolean) {
 	const { snapshot } = state;
 	if (!snapshot) throw new Error(state.error ?? noCatalog(state));
-	if (!snapshot.details.length) throw new Error('CPA returned no models for this key.');
+	if (!snapshot.catalog.length) throw new Error('CPA returned no models for this key.');
 	const hint = interactive
 		? 'Type a space after /cpa show to search by name or ID.'
 		: 'Use a model ID from the last sync or run /cpa refresh.';
 	if (!id) return `/cpa show <model ID>\n${hint}`;
-	const detail = snapshot.details.find((d) => d.id === id);
+	const detail = snapshot.catalog.find((d) => d.id === id);
 	if (!detail) throw new Error(`No model with ID “${id}”.\n${hint}`);
-	const model = snapshot.models.find((m) => m.id === id);
 	const lines = [detail.name];
-	modelDetails({ detail, model }, state.config.providerId, {
+	modelDetails(detail, {
 		pair: (key, value) => lines.push(key.padEnd(12) + value),
-		section: (heading) => lines.push(model ? `\n${heading}` : `Not in /model (${heading})`),
+		section: (heading) => lines.push(detail.model ? `\n${heading}` : `Not in /model (${heading})`),
 		paragraph: (value) => lines.push(value),
 	});
 	return lines.join('\n');

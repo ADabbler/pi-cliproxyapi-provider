@@ -1,15 +1,16 @@
-import type { ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai';
+import type { Model, ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import { type Config, endpoint } from './config.ts';
 import type { Lookup, Match } from './references.ts';
 import {
 	anthropicCompat,
+	type CatalogEntry,
 	type Codex,
-	type Diagnosis,
 	googleCompat,
 	levels,
 	type Muse,
 	type Override,
 	type Protocol,
+	type Snapshot,
 	type StoredModel,
 } from './schema.ts';
 
@@ -51,10 +52,6 @@ function channel(owner: string | undefined, label: string): Protocol | undefined
 	}
 }
 
-function referenceName(match: Match) {
-	return `${match.ref.source} ${match.ref.provider}/${match.ref.id}${match.exact ? '' : ' (base model)'}`;
-}
-
 function selectProtocol(
 	row: Muse,
 	label: string,
@@ -62,13 +59,12 @@ function selectProtocol(
 	match: Match | undefined,
 	config: Config,
 ) {
-	if (user.api) return { api: user.api, source: 'config' };
+	if (user.api) return user.api;
 	for (const owner of [row.owned_by, row.metadata['muse-code'].family]) {
 		const api = channel(owner, label);
-		if (api) return { api, source: `CPA ${owner}` };
+		if (api) return api;
 	}
-	if (match?.api) return { api: match.api, source: referenceName(match) };
-	return { api: config.defaultProtocol, source: 'defaultProtocol' };
+	return match?.api ?? config.defaultProtocol;
 }
 
 function exclusionReason(m: Muse['metadata']['muse-code'], label: string, enabled?: boolean) {
@@ -87,32 +83,28 @@ function exclusionReason(m: Muse['metadata']['muse-code'], label: string, enable
 	if (image.test(label) || output?.includes('image')) return 'image generation';
 }
 
-function route(row: Muse, config: Config, lookup: Lookup) {
+interface Route {
+	row: Muse;
+	user: Override;
+	match?: Match;
+	api: Protocol;
+	useCodex: boolean;
+}
+
+function route(row: Muse, config: Config, lookup: Lookup): Route | { row: Muse; reason: string } {
 	const m = row.metadata['muse-code'];
 	const id = row.id;
 	const name = m.name ?? id;
 	const label = `${id} ${name}`;
 	const user: Override = config.models[id] ?? {};
-	const details: Diagnosis = { id, name, route: '', price: 'unknown' };
-	const base = { row, user, details };
 	const reason = exclusionReason(m, label, user.enabled);
-	if (reason) {
-		details.reason = reason;
-		return { ...base, api: null, match: undefined, useCodex: false };
-	}
+	if (reason) return { row, reason };
 	const match = lookup(id, name, user.reference);
-	const { api, source } = selectProtocol(row, label, user, match, config);
-	details.route = source;
-	if (user.reference && !match) details.reason = `unknown reference ${user.reference}`;
-	else if (!api) details.reason = 'missing api';
-	return {
-		...base,
-		match,
-		api,
-		useCodex: !details.reason && api === 'openai-responses' && gpt.test(label),
-	};
+	if (user.reference && !match) return { row, reason: `unknown reference ${user.reference}` };
+	const api = selectProtocol(row, label, user, match, config);
+	if (!api) return { row, reason: 'missing api' };
+	return { row, user, match, api, useCodex: api === 'openai-responses' && gpt.test(label) };
 }
-type Route = ReturnType<typeof route>;
 
 function efforts(
 	plan: Route,
@@ -130,10 +122,15 @@ function efforts(
 		Object.assign(map, match.ref.thinkingLevelMap);
 	} else {
 		for (const key of levels) map[key] = names.includes(key) ? key : null;
-		if (names.includes('none')) map.off = api?.startsWith('openai-') ? 'none' : 'off';
+		if (names.includes('none')) map.off = api.startsWith('openai-') ? 'none' : 'off';
 	}
 	if (api === 'google-generative-ai') map.max = null;
-	return { ...map, ...user.thinkingLevelMap };
+	const selected = { ...map, ...user.thinkingLevelMap };
+	const ordered: ThinkingLevelMap = {};
+	for (const level of levels) {
+		if (selected[level] !== undefined) ordered[level] = selected[level];
+	}
+	return ordered;
 }
 
 type Compat = NonNullable<StoredModel['compat']>;
@@ -171,13 +168,9 @@ function compatibility({ api, match }: Route, codex?: Codex) {
 	return Object.keys(compat).length ? compat : undefined;
 }
 
-function build(root: string, plan: Route, codex?: Codex): StoredModel | undefined {
-	const { row, api, user, match, details } = plan;
-	if (details.reason || !api) return;
-	if (codex?.supports_decisions) {
-		details.reason = 'classifier';
-		return;
-	}
+function build(plan: Route, codex?: Codex): Omit<StoredModel, 'id' | 'name'> | { reason: string } {
+	const { row, api, user, match } = plan;
+	if (codex?.supports_decisions) return { reason: 'classifier' };
 	const m = row.metadata['muse-code'];
 	const ref = match?.exact ? match.ref : undefined;
 	function limit(codexValue = 0, museValue = 0) {
@@ -205,43 +198,59 @@ function build(root: string, plan: Route, codex?: Codex): StoredModel | undefine
 			!input.length && 'input',
 			reasoning === undefined ? 'reasoning' : missingLevels && 'thinkingLevelMap',
 		];
-		details.reason = `missing ${missing.filter(Boolean).join(', ')}`;
-		return;
+		return { reason: `missing ${missing.filter(Boolean).join(', ')}` };
 	}
-	const cost = user.cost ?? match?.ref.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-	if (user.cost) details.price = 'config';
-	else if (match) details.price = referenceName(match);
-	else details.price = 'unknown (counted as zero)';
+	const cost = user.cost ?? match?.ref.cost;
 	const compat = compatibility(plan, codex);
 	return {
-		id: row.id,
-		name: details.name,
 		api,
-		baseUrl: endpoint(root, api),
 		input,
-		cost,
 		contextWindow,
 		maxTokens,
 		reasoning,
 		...(thinkingLevelMap && { thinkingLevelMap }),
+		...(cost && { cost }),
 		...(compat && { compat }),
 	};
 }
+
+export function catalogModels(entries: CatalogEntry[], provider: string, root: string) {
+	const models: Model<Protocol>[] = [];
+	const catalog = entries.map((entry) => {
+		const { id, name = id } = entry;
+		if ('reason' in entry) return { id, name, reason: entry.reason };
+		const model: Model<Protocol> = {
+			...entry,
+			name,
+			provider,
+			baseUrl: endpoint(root, entry.api),
+			cost: entry.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		};
+		models.push(model);
+		return { id, name, model, priced: !!entry.cost };
+	});
+	return { models, catalog };
+}
+
+export type ActiveCatalog = Pick<Snapshot, 'fingerprint' | 'syncedAt'> &
+	ReturnType<typeof catalogModels>;
 
 export function prepare(rows: Muse[], config: Config, lookup: Lookup) {
 	if (new Set(rows.map((row) => row.id)).size !== rows.length)
 		throw new Error('Duplicate Muse model ID');
 	const plans = rows.map((row) => route(row, config, lookup));
 	return {
-		needsCodex: plans.some((p) => p.useCodex),
-		finish(root: string, entries: Codex[] = []) {
+		needsCodex: plans.some((plan) => 'useCodex' in plan && plan.useCodex),
+		finish(entries: Codex[] = []): CatalogEntry[] {
 			const byId = new Map(entries.map((e) => [e.slug, e]));
-			const models: StoredModel[] = [];
-			for (const p of plans) {
-				const model = build(root, p, p.useCodex ? byId.get(p.row.id) : undefined);
-				if (model) models.push(model);
-			}
-			return { models, details: plans.map((p) => p.details) };
+			return plans.map((plan) => {
+				const { id, metadata } = plan.row;
+				const name = metadata['muse-code'].name;
+				const descriptor = { id, ...(name && name !== id && { name }) };
+				if ('reason' in plan) return { ...descriptor, reason: plan.reason };
+				const codex = plan.useCodex ? byId.get(id) : undefined;
+				return { ...descriptor, ...build(plan, codex) };
+			});
 		},
 	};
 }

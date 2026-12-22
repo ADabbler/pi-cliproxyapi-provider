@@ -60,16 +60,23 @@ export interface Connection {
 	key: string;
 }
 
-export function identity(config: Config, connection: Connection) {
+function orderedKeys(_key: string, value: unknown) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+	const obj = value as Record<string, unknown>;
+	return Object.fromEntries(
+		Object.keys(obj)
+			.sort()
+			.map((key) => [key, obj[key]]),
+	);
+}
+
+export function fingerprint(config: Config, connection: Connection) {
 	return hash(
 		'sha256',
-		JSON.stringify([
-			config.providerId,
-			connection.root,
-			connection.key,
-			config.defaultProtocol,
-			config.models,
-		]),
+		JSON.stringify(
+			[config.providerId, connection.root, connection.key, config.defaultProtocol, config.models],
+			orderedKeys,
+		),
 	);
 }
 

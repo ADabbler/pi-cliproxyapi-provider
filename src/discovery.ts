@@ -1,5 +1,5 @@
 import { PI_AI_VERSION } from '@earendil-works/pi-ai';
-import { type Config, type Connection, identity, readFile } from './config.ts';
+import { type Config, type Connection, fingerprint, readFile } from './config.ts';
 import { prepare } from './models.ts';
 import { references } from './references.ts';
 import {
@@ -137,8 +137,11 @@ export async function discover(
 				.models)
 		: undefined;
 	signal.throwIfAborted();
-	const result = plan.finish(connection.root, codex);
-	const snapshot = { identity: identity(config, connection), syncedAt: Date.now(), ...result };
+	const snapshot = {
+		fingerprint: fingerprint(config, connection),
+		syncedAt: Date.now(),
+		models: plan.finish(codex),
+	};
 	// Let the first background price check reuse the lists fetched for CLI model selection.
 	const pendingLists = mode === 'cached' && updateDue ? { muse, codex } : undefined;
 	return { snapshot, catalog, warning, pendingLists };

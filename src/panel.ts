@@ -87,7 +87,7 @@ export function panel(
 
 	function filter() {
 		query = search.getValue().trim().toLowerCase();
-		entries = query ? all.filter(({ detail }) => matches(detail, query)) : all;
+		entries = query ? all.filter((entry) => matches(entry, query)) : all;
 		selected = 0;
 	}
 
@@ -159,11 +159,11 @@ export function panel(
 
 	function render(width: number) {
 		if (snapshot !== state.snapshot) {
-			const id = entries[selected]?.detail.id;
+			const id = entries[selected]?.id;
 			snapshot = state.snapshot;
 			all = catalog(snapshot);
 			filter();
-			const index = entries.findIndex(({ detail }) => detail.id === id);
+			const index = entries.findIndex((entry) => entry.id === id);
 			if (index >= 0) selected = index;
 			else if (page === 'detail') page = 'Models';
 		}
@@ -298,8 +298,8 @@ export function panel(
 			else if (snapshot) paragraph('  No models returned by CPA');
 			else paragraph(noCatalog(state));
 		} else if (current) {
-			title(current.detail.name, entries.length > 1 ? `${selected + 1} / ${entries.length}` : '');
-			modelDetails(current, config.providerId, { pair, section, paragraph }, w);
+			title(current.name, entries.length > 1 ? `${selected + 1} / ${entries.length}` : '');
+			modelDetails(current, { pair, section, paragraph }, w);
 			if (entries.length > 1) hint(move, 'browse');
 			hint(cancel, 'back');
 		}

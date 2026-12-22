@@ -12,20 +12,20 @@ import {
 	type Config,
 	type Connection,
 	configure,
-	endpoint,
 	files,
-	identity,
+	fingerprint,
 	readFile,
 	rootUrl,
 	writeFile,
 } from './config.ts';
 import { type Discovery, discover, RejectedCredential } from './discovery.ts';
+import { type ActiveCatalog, catalogModels } from './models.ts';
 import { type Protocol, type Snapshot, snapshotSchema } from './schema.ts';
 
 export interface State {
 	config: Config;
 	root?: string;
-	snapshot?: Snapshot;
+	snapshot?: ActiveCatalog;
 	error?: string;
 	warning?: Discovery['warning'];
 	offline: boolean;
@@ -52,7 +52,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	const paths = files(directory);
 	const config = configure(paths.load());
 	let pendingProtocol: Protocol | null | undefined;
-	let recent: Pick<Discovery, 'snapshot' | 'pendingLists'> | undefined;
+	let recent: Pick<Discovery, 'pendingLists'> | undefined;
 	const state: State = {
 		config,
 		offline: /^(1|yes|true)$/i.test(env.PI_OFFLINE ?? ''),
@@ -80,7 +80,6 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	};
 	const login = `/login ${config.providerId}`;
 	const keyName = `${config.providerName} API key`;
-	let models: Model<Api>[] = [];
 
 	function connection(credential?: Credential): Connection | undefined {
 		if (credential) {
@@ -94,25 +93,27 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	function install(root?: string, snapshot?: Snapshot) {
 		recent = undefined;
 		state.root = root;
-		state.snapshot = snapshot;
+		if (root && snapshot) {
+			const { models, ...metadata } = snapshot;
+			state.snapshot = { ...metadata, ...catalogModels(models, config.providerId, root) };
+		} else {
+			state.snapshot = undefined;
+		}
 		state.error = undefined;
 		state.warning = undefined;
-		models = snapshot ? snapshot.models.map((m) => ({ ...m, provider: config.providerId })) : [];
 	}
 
 	function restore(current: Connection) {
-		const id = identity(config, current);
-		if (state.snapshot?.identity === id) return;
+		const id = fingerprint(config, current);
+		if (state.snapshot?.fingerprint === id) return;
 		const previousError = state.root === current.root ? state.error : undefined;
 		install(current.root);
 		try {
 			const snapshot = readFile(paths.snapshot, snapshotSchema);
-			if (snapshot?.identity !== id) {
+			if (snapshot?.fingerprint !== id) {
 				state.error = previousError;
 				return;
 			}
-			if (snapshot.models.some((m) => m.baseUrl !== endpoint(current.root, m.api)))
-				throw new Error('Unexpected CPA endpoint in models.json.');
 			install(current.root, snapshot);
 		} catch (error) {
 			state.error = `${error instanceof Error ? error.message : String(error)} Run /cpa refresh.`;
@@ -127,7 +128,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 			config.defaultProtocol = protocol;
 		}
 		install(root, result.snapshot);
-		recent = { snapshot: result.snapshot, pendingLists: result.pendingLists };
+		recent = { pendingLists: result.pendingLists };
 		state.warning = result.warning;
 	}
 
@@ -183,13 +184,13 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		run: (model: Model<Api>) => ReturnType<Provider['stream']>,
 	) {
 		try {
-			const model = models.find((m) => m.id === requested.id);
+			const model = state.snapshot?.models.find((m) => m.id === requested.id);
 			if (!model || requested.provider !== config.providerId)
 				throw new Error(`${requested.id} is not in the current CPA catalog. Run /cpa refresh.`);
 			if (
 				!key ||
 				!state.root ||
-				state.snapshot?.identity !== identity(config, { root: state.root, key })
+				state.snapshot?.fingerprint !== fingerprint(config, { root: state.root, key })
 			)
 				throw new Error(`CPA credentials changed. Run ${login}.`);
 			checkInput(model, context);
@@ -201,10 +202,11 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		}
 	}
 
+	const getModels = () => state.snapshot?.models ?? [];
 	const provider: Provider = {
 		...delegate,
-		getModels: () => models,
-		getAllModels: () => models,
+		getModels,
+		getAllModels: getModels,
 		async refreshModels(ctx) {
 			if (!ctx.allowNetwork) {
 				await ctx.publish({
@@ -228,8 +230,9 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 			if (
 				!ctx.force &&
 				recent &&
-				Date.now() - recent.snapshot.syncedAt < 30_000 &&
-				recent.snapshot.identity === identity(config, current)
+				state.snapshot &&
+				Date.now() - state.snapshot.syncedAt < 30_000 &&
+				state.snapshot.fingerprint === fingerprint(config, current)
 			) {
 				if (!recent.pendingLists) return;
 				lists = recent.pendingLists;
@@ -261,7 +264,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 						state.error = `${error.message}. Check the key with ${login} or retry /cpa refresh.`;
 						try {
 							const stored = readFile(paths.snapshot, snapshotSchema);
-							if (stored?.identity === identity(config, current))
+							if (stored?.fingerprint === fingerprint(config, current))
 								rmSync(paths.snapshot, { force: true });
 						} catch (cacheError) {
 							const reason = cacheError instanceof Error ? cacheError.message : String(cacheError);

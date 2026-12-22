@@ -2,8 +2,12 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import type { PiDevWarning } from './discovery.ts';
+import type { ActiveCatalog } from './models.ts';
 import type { State } from './provider.ts';
-import type { Diagnosis, Protocol, Snapshot, StoredModel } from './schema.ts';
+import type { Protocol } from './schema.ts';
+
+type Detail = ActiveCatalog['catalog'][number];
+type Entry = Detail & { shared: boolean };
 
 export const protocolNames: Record<Protocol, string> = {
 	'openai-completions': 'Chat Completions',
@@ -12,17 +16,17 @@ export const protocolNames: Record<Protocol, string> = {
 	'google-generative-ai': 'Generative AI',
 };
 
-export function matches(detail: Diagnosis, query: string) {
+export function matches(detail: Detail, query: string) {
 	const term = query.toLowerCase();
 	return detail.name.toLowerCase().includes(term) || detail.id.toLowerCase().includes(term);
 }
 
-function incomplete(detail: Diagnosis) {
+function incomplete(detail: Detail) {
 	return /^(missing |unknown reference )/.test(detail.reason ?? '');
 }
 
-export function modelAvailability(snapshot: Snapshot) {
-	const total = snapshot.details.length;
+export function modelAvailability(snapshot: ActiveCatalog) {
+	const total = snapshot.catalog.length;
 	const available = snapshot.models.length;
 	if (!total) return 'No models returned for this key';
 	const count = available === total ? String(available) : `${available} of ${total}`;
@@ -60,24 +64,16 @@ export function piDevWarning(warning: PiDevWarning, theme?: Theme) {
 	return theme ? theme.fg('warning', `Warning: ${message}`) : message;
 }
 
-export function catalog(snapshot?: Snapshot) {
+export function catalog(snapshot?: ActiveCatalog) {
 	if (!snapshot) return [];
-	const models = new Map(snapshot.models.map((m) => [m.id, m]));
-	const names = Map.groupBy(snapshot.details, (detail) => detail.name);
+	const names = Map.groupBy(snapshot.catalog, (detail) => detail.name);
 	const available: Entry[] = [];
 	const other: Entry[] = [];
-	for (const detail of snapshot.details) {
-		const model = models.get(detail.id);
+	for (const detail of snapshot.catalog) {
 		const shared = names.get(detail.name)?.length !== 1 && detail.name !== detail.id;
-		(model ? available : other).push({ detail, model, shared });
+		(detail.model ? available : other).push({ ...detail, shared });
 	}
 	return [...available, ...other];
-}
-
-interface Entry {
-	detail: Diagnosis;
-	model: StoredModel | undefined;
-	shared: boolean;
 }
 
 function modelIssue(reason: string): [string, string?] {
@@ -183,7 +179,7 @@ export function modelTable(
 	let summary = '';
 	let previous: boolean | undefined;
 	for (const entry of entries.slice(start, last + 1)) {
-		const { detail, model } = entry;
+		const { model, name, id } = entry;
 		const listed = !!model;
 		if (heading && previous !== listed) {
 			if (rows.length) rows.push('');
@@ -195,7 +191,6 @@ export function modelTable(
 			previous = listed;
 		}
 		const active = entries[selected] === entry;
-		const { name, id } = detail;
 		const showBoth = entry.shared && visibleWidth(`${name} [${id}]`) <= nameWidth - 3;
 		const showId = entry.shared ? !showBoth : !name.toLowerCase().includes(query);
 		const label = highlight(showId ? id : name, query, theme);
@@ -203,11 +198,11 @@ export function modelTable(
 			? theme.fg('accent', theme.bold(`→ ${label}`))
 			: `  ${theme.fg('text', label)}`;
 		const suffix = showBoth ? theme.fg('muted', ` [${highlight(id, query, theme)}]`) : '';
-		const route = model ? protocolNames[model.api] : modelIssue(detail.reason ?? '')[0];
+		const route = model ? protocolNames[model.api] : modelIssue(entry.reason)[0];
 		const size = model ? contextSize(model.contextWindow) : '';
 		const line = columns(
 			primary + suffix,
-			theme.fg(incomplete(detail) ? 'warning' : 'muted', route),
+			theme.fg(incomplete(entry) ? 'warning' : 'muted', route),
 			size,
 		);
 		rows.push(active && !tiny ? theme.bg('selectedBg', line) : line);
@@ -222,34 +217,26 @@ interface DetailView {
 	paragraph(value: string): void;
 }
 
-export function modelDetails(
-	entry: Pick<Entry, 'detail' | 'model'>,
-	provider: string,
-	view: DetailView,
-	width = Infinity,
-) {
-	const { detail, model } = entry;
+export function modelDetails(detail: Detail, view: DetailView, width = Infinity) {
+	const { model } = detail;
 	const narrow = width < 38;
 	if (detail.id !== detail.name || visibleWidth(detail.name) > width)
 		view.pair('model ID', detail.id);
 	if (!model) {
-		const [title, help] = modelIssue(detail.reason ?? '');
+		const [title, help] = modelIssue(detail.reason);
 		if (title) view.section(title);
 		if (help) view.paragraph(help);
 		return;
 	}
-	const protocol = protocolNames[model.api];
-	view.pair('protocol', detail.route === 'defaultProtocol' ? `${protocol} (default)` : protocol);
+	view.pair('protocol', protocolNames[model.api]);
 	view.pair('context', `${model.contextWindow.toLocaleString('en-US')} tokens`);
 	view.pair('max output', `${model.maxTokens.toLocaleString('en-US')} tokens`);
 	view.pair('input', model.input.join(', '));
 	view.pair(
 		'thinking',
-		model.reasoning
-			? getSupportedThinkingLevels({ ...model, provider }).join(', ')
-			: 'not supported',
+		model.reasoning ? getSupportedThinkingLevels(model).join(', ') : 'not supported',
 	);
-	if (detail.price.startsWith('unknown')) {
+	if (!detail.priced) {
 		view.pair('price', 'Unknown. Pi counts this usage as $0.');
 		return;
 	}

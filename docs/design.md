@@ -2,7 +2,7 @@
 
 ## Which models appear in `/model`?
 
-The [Muse list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/musecode/models.go) defines which model IDs the current CPA key can access. Overrides and public references apply only to those IDs.
+The [Muse list](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/client/musecode/models.go) defines which model IDs the current CPA key can access. Overrides and public references apply only to those IDs. To fetch model lists from CPA, the provider sends the configured key as a Bearer token and rejects redirects.
 
 [Model selection](../src/models.ts) excludes disabled models, models without text output and classifiers identified by CPA. Set `enabled: true` to include a chat model whose name or ID suggests a different task, or a model that generates both text and images.
 
@@ -40,7 +40,8 @@ Before sending, the provider checks message inputs against the model’s `input`
 
 ## When can the provider reuse cached data?
 
-- CPA requests send the configured key as a Bearer token to the configured root and reject redirects. The extension’s `models.json` stores final model definitions and diagnostics. The [provider](../src/provider.ts) restores them only when the provider ID, URL, key, default protocol and model overrides match.
+- The extension’s `models.json` stores a connection and configuration fingerprint, the sync time and one entry per CPA model. The [provider](../src/provider.ts) restores entries only when the provider ID, root URL, key, default protocol and model overrides match. The order of keys in an override does not affect the fingerprint.
+- Available entries store the resolved protocol and capabilities. The provider builds each endpoint from the active root URL and protocol. An omitted name uses the CPA ID. An omitted cost means the price is unknown and Pi counts it as zero. Excluded entries store the ID, a distinct display name if present and the reason for exclusion.
 - `pi-dev.json` stores chat references for the installed Pi version. The provider validates chat entries, including those without a type, and skips other model types. Entries that fail validation are skipped and counted in the `/cpa` warning; if no chat entry is valid, the update fails and the existing catalog is kept. An ETag lets pi.dev confirm that the catalog is current without resending it.
 
 Automatic refreshes reuse CPA results for 30 seconds within a session. With environment credentials, no saved login and no matching cache, the [extension](../src/index.ts) fetches the list before Pi selects the initial CLI model. The first background price check can reuse those responses.

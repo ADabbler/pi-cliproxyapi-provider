@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels as supported } from '@earendil-works/pi-ai';
 import { configure, rootUrl } from '../src/config.ts';
-import { prepare } from '../src/models.ts';
+import { catalogModels, prepare } from '../src/models.ts';
 import { references } from '../src/references.ts';
-import {
-	type ConfigFile,
-	configSchema,
-	type Muse,
-	parse,
-	type StoredModel,
-} from '../src/schema.ts';
+import { type ConfigFile, configSchema, type Muse, parse } from '../src/schema.ts';
 import { cost, muse, reference, root } from './fixtures.ts';
 
 const lookup = references(
@@ -37,10 +31,8 @@ const lookup = references(
 );
 
 function build(rows: Muse[], config: ConfigFile = {}) {
-	return prepare(rows, configure(config), lookup).finish(root);
-}
-function supported(model: StoredModel) {
-	return getSupportedThinkingLevels({ ...model, provider: 'custom' });
+	const entries = prepare(rows, configure(config), lookup).finish();
+	return catalogModels(entries, 'custom', root);
 }
 
 test('config validates addresses, defaults, overrides and unsupported fields', () => {
@@ -89,7 +81,7 @@ test('Codex supplies regular limits, advertised levels and explicit route flags 
 		lookup,
 	);
 	assert.equal(plan.needsCodex, true);
-	const result = plan.finish(root, [
+	const entries = plan.finish([
 		{
 			slug: 'gpt-test',
 			context_window: 32000,
@@ -104,7 +96,7 @@ test('Codex supplies regular limits, advertised levels and explicit route flags 
 		{ slug: 'gpt-6-extra', context_window: 9, max_tokens: 8 },
 		{ slug: 'other', context_window: 99 },
 	]);
-	const [gpt, missing, other] = result.models;
+	const [gpt, missing, other] = catalogModels(entries, 'custom', root).models;
 	assert.ok(gpt && missing && other);
 	assert.equal(gpt.contextWindow, 32000);
 	assert.equal(gpt.maxTokens, 4224);
@@ -219,9 +211,9 @@ test('excluded models retain their specific task or missing fields', () => {
 		lookup,
 	);
 	assert.equal(plan.needsCodex, false);
-	const result = plan.finish(root);
+	const result = catalogModels(plan.finish(), 'custom', root);
 	assert.deepEqual(result.models, []);
-	const reason = (id: string) => result.details.find((d) => d.id === id)?.reason;
+	const reason = (id: string) => result.catalog.find((d) => d.id === id)?.reason;
 	assert.ok(reason('safety'));
 	assert.notEqual(reason('safety'), reason('copilot/gpt-6-decisions'));
 	assert.notEqual(reason('safety'), reason('text-embedding-3'));
@@ -265,6 +257,6 @@ test('manual models take precedence and estimates never supply missing limits fr
 	assert.equal(one.cost.output, 17);
 	assert.deepEqual(supported(one), ['off']);
 	assert.equal(result.models.length, 1);
-	assert.ok(result.details[1]?.reason?.includes('contextWindow'));
-	assert.ok(result.details[2]?.reason?.includes('other/non-existent'));
+	assert.ok(result.catalog[1]?.reason?.includes('contextWindow'));
+	assert.ok(result.catalog[2]?.reason?.includes('other/non-existent'));
 });
