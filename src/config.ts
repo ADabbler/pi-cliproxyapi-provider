@@ -41,24 +41,16 @@ export function endpoint(root: string, api: Protocol) {
 	}
 }
 
-const defaults = {
-	providerId: 'cliproxyapi',
-	providerName: 'CLIProxyAPI',
-	autoUpdatePiDev: true,
-	defaultProtocol: 'openai-completions',
-} as const;
-
 export function configure(raw: ConfigFile) {
-	const providerId = raw.providerId ?? defaults.providerId;
+	const providerId = raw.providerId ?? 'cliproxyapi';
 	if (getBuiltinProviders().some((id) => id === providerId))
 		throw new Error(`${providerId} is a built-in Pi provider. Choose another providerId.`);
 	return {
 		providerId,
-		providerName: raw.providerName ?? defaults.providerName,
+		providerName: raw.providerName ?? 'CLIProxyAPI',
 		baseUrl: raw.baseUrl === undefined ? undefined : rootUrl(raw.baseUrl),
-		defaultProtocol:
-			raw.defaultProtocol === undefined ? defaults.defaultProtocol : raw.defaultProtocol,
-		autoUpdatePiDev: raw.autoUpdatePiDev ?? defaults.autoUpdatePiDev,
+		defaultProtocol: raw.defaultProtocol === undefined ? 'openai-completions' : raw.defaultProtocol,
+		autoUpdatePiDev: raw.autoUpdatePiDev ?? true,
 		models: raw.models ?? ({} as Record<string, Override>),
 	};
 }
@@ -106,11 +98,12 @@ export function writeFile(path: string, value: unknown) {
 
 export function files(directory: string) {
 	const path = join(directory, 'config.json');
-	const load = (): ConfigFile => readFile(path, configSchema) ?? { ...defaults, models: {} };
+	const read = () => readFile(path, configSchema);
 	return {
-		load,
+		load: (): ConfigFile => read() ?? {},
 		update(changes: ConfigFile) {
-			writeFile(path, { ...load(), ...changes });
+			const settings = read() ?? configure({});
+			writeFile(path, { ...settings, ...changes });
 		},
 		snapshot: join(directory, 'models.json'),
 		catalog: join(directory, 'pi-dev.json'),

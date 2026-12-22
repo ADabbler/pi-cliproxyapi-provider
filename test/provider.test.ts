@@ -41,23 +41,27 @@ test('first login writes editable defaults and only the API key credential to Pi
 	assert.deepEqual(JSON.parse(readFileSync(dir.authPath, 'utf8')), {
 		cliproxyapi: { type: 'api_key', key },
 	});
-	assert.deepEqual(dir.load(), {
+	const expected = {
 		providerId: 'cliproxyapi',
 		providerName: 'CLIProxyAPI',
 		baseUrl: root,
-		autoUpdatePiDev: true,
 		defaultProtocol: 'openai-completions',
+		autoUpdatePiDev: true,
 		models: {},
-	});
+	};
+	const saved = dir.load();
+	assert.deepEqual(saved, expected);
+	assert.deepEqual(Object.keys(saved), Object.keys(expected));
 });
 
 test('Pi login keeps config, saves the key only with Pi and restores final models offline', async (t) => {
-	const dir = sandbox(t, {
-		providerId: 'home',
+	const config = {
 		providerName: 'Office',
+		providerId: 'home',
 		autoUpdatePiDev: false,
 		models: { private: { reasoning: false } },
-	});
+	};
+	const dir = sandbox(t, config);
 	const requests = server(
 		t,
 		[muse('private'), muse('gpt-5', 'codex')],
@@ -68,10 +72,8 @@ test('Pi login keeps config, saves the key only with Pi and restores final model
 	assert.equal(first.provider.name, 'Office');
 	await first.models.login('home', 'api_key', prompts(`${root}/`));
 	const saved = dir.load();
-	assert.equal(saved.baseUrl, root);
-	assert.equal(saved.models?.private?.reasoning, false);
-	assert.equal(saved.autoUpdatePiDev, false);
-	assert.equal(saved.defaultProtocol, undefined);
+	assert.deepEqual(Object.keys(saved), [...Object.keys(config), 'baseUrl']);
+	assert.deepEqual(saved, { ...config, baseUrl: root });
 	assert.equal((await first.models.refresh()).errors.size, 0);
 	assert.deepEqual(
 		requests.map((r) => r.url),

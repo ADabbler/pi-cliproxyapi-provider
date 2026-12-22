@@ -72,11 +72,11 @@ The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Pi stores
 
 ```json
 {
-	"baseUrl": "http://localhost:8317",
 	"providerId": "cliproxyapi",
 	"providerName": "CLIProxyAPI",
-	"autoUpdatePiDev": true,
+	"baseUrl": "http://localhost:8317",
 	"defaultProtocol": "openai-completions",
+	"autoUpdatePiDev": true,
 	"models": {
 		"claude-sonnet-4-6": {
 			"api": "anthropic-messages",

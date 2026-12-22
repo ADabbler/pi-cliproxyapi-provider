@@ -44,17 +44,21 @@ const override = T.Partial(
 		...fields,
 		enabled: T.Boolean(),
 		api: protocol,
-		reference: T.String({ pattern: '^[^/]+/.+$' }),
+		reference: T.Refine(
+			label,
+			(value) => /^[^/]+\/.+$/.test(value),
+			() => 'must use provider/model-id',
+		),
 	}),
 	strict,
 );
 export const configSchema = T.Partial(
 	T.Object({
-		baseUrl: label,
 		providerId: T.String({ pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]*$' }),
 		providerName: label,
-		autoUpdatePiDev: T.Boolean(),
+		baseUrl: label,
 		defaultProtocol: T.Union([protocol, T.Null()]),
+		autoUpdatePiDev: T.Boolean(),
 		models: T.Record(label, override, strict),
 	}),
 	strict,

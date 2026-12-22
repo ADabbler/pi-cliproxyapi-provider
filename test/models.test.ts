@@ -75,6 +75,8 @@ test('config validates addresses, defaults, overrides and unsupported fields', (
 		{ models: { test: { input: ['audio'] } } },
 		{ models: { test: { contextWindow: 0 } } },
 		{ models: { test: { thinkingLevelMap: { ultra: 'max' } } } },
+		{ models: { test: { compat: { thinkingConfig: 'level' } } } },
+		{ models: { test: { reference: 'bad\nprovider/model' } } },
 	]) {
 		assert.throws(() => parse(configSchema, invalid, 'config'));
 	}
