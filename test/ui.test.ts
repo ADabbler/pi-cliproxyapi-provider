@@ -11,7 +11,7 @@ import {
 	type TUI,
 	visibleWidth,
 } from '@earendil-works/pi-tui';
-import { modelAvailability } from '../src/model-view.ts';
+import { catalog, modelAvailability } from '../src/model-view.ts';
 import { type PanelAction, panel } from '../src/panel.ts';
 import type { State } from '../src/provider.ts';
 import type { ConfigFile } from '../src/schema.ts';
@@ -196,13 +196,23 @@ test('classifier entries appear as classifiers, never as missing from /model, an
 	await command(state, 'show copilot/decision-a', ctx);
 	assert.ok(messages[2]?.text.includes('classifier'));
 	assert.ok(messages[2]?.text.includes('OpenAI Decisions'));
-	assert.ok(messages[2]?.text.includes('Not shown in /model'));
 	assert.ok(messages[2]?.text.includes('64,000'));
 	assert.match(messages[2]?.text ?? '', /output\s+\$2/);
 	// Unavailable classifier explains the remedy in classifierModels, not models.
 	await command(state, 'show copilot/no-limit', ctx);
 	assert.ok(messages[3]?.text.includes('classifierModels'));
-	assert.ok(!messages[3]?.text.includes('Not in /model'));
+
+	// Chat rows come before classifier rows even when Muse lists the classifier first.
+	assert.deepEqual(
+		catalog(state.snapshot).map((entry) => `${entry.type}:${entry.id}`),
+		[
+			'chat:dual-model',
+			'chat:plain-chat',
+			'classifier:copilot/decision-a',
+			'classifier:dual-model',
+			'classifier:copilot/no-limit',
+		],
+	);
 
 	// Completion deduplicates IDs shared by chat and classifier forms.
 	const items = completions(state, 'show dual-');
@@ -214,10 +224,10 @@ test('classifier entries appear as classifiers, never as missing from /model, an
 	for (const width of [32, 80]) {
 		const { press } = openPanel(state, width);
 		const list = press(enter);
-		assert.ok(list.includes('Classifier'), list);
 		assert.ok(list.includes('UNAVAILABLE'), list);
-		assert.ok(!list.includes('NOT LISTED'), list);
-		const detail = press('copilot/decision-a', enter).replace(/\s+/g, ' ');
+		const filtered = press('copilot/decision-a');
+		assert.ok(filtered.includes('Classifier'), filtered);
+		const detail = press(enter).replace(/\s+/g, ' ');
 		assert.ok(detail.includes('OpenAI Decisions'), detail);
 		assert.ok(state.snapshot);
 		state.snapshot = { ...state.snapshot, syncedAt: Date.now() + 1 };

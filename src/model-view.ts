@@ -98,14 +98,20 @@ export function codexWarning(warning: CodexWarning, theme?: Theme) {
 export function catalog(snapshot?: ActiveCatalog) {
 	if (!snapshot) return [];
 	const names = Map.groupBy(snapshot.catalog, (detail) => detail.name);
-	const available: Entry[] = [];
-	const other: Entry[] = [];
+	const availableChats: Entry[] = [];
+	const availableClassifiers: Entry[] = [];
+	const otherChats: Entry[] = [];
+	const otherClassifiers: Entry[] = [];
 	for (const detail of snapshot.catalog) {
 		const shared = names.get(detail.name)?.length !== 1 && detail.name !== detail.id;
-		if (detail.model) available.push({ ...detail, shared });
-		else other.push({ ...detail, shared });
+		const entry = { ...detail, shared };
+		if (detail.model) {
+			(detail.type === 'classifier' ? availableClassifiers : availableChats).push(entry);
+		} else {
+			(detail.type === 'classifier' ? otherClassifiers : otherChats).push(entry);
+		}
 	}
-	return [...available, ...other];
+	return [...availableChats, ...availableClassifiers, ...otherChats, ...otherClassifiers];
 }
 
 function modelIssue(reason: string, type: 'chat' | 'classifier'): [string, string?] {
@@ -279,10 +285,6 @@ export function modelDetails(detail: Detail, view: DetailView, width = Infinity)
 			view.pair('output', `$${output}`);
 			if (cacheRead || cacheWrite) view.pair('cache', `$${cacheRead} read · $${cacheWrite} write`);
 		}
-		view.paragraph(
-			'Not shown in /model. In codemode use models.classify() (enable codemode with "defaultTools": ["+codemode"] in settings.json).',
-		);
-		view.paragraph('Extensions can call ctx.modelRegistry.classify() directly.');
 		return;
 	}
 	view.pair('protocol', protocolNames[model.api]);
