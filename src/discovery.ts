@@ -10,6 +10,7 @@ import {
 	museSchema,
 	type PublicCache,
 	parse,
+	publicCacheFormat,
 	publicCacheSchema,
 	type Snapshot,
 } from './schema.ts';
@@ -87,6 +88,7 @@ async function updatePublic(
 	return {
 		catalog: {
 			version: PI_AI_VERSION,
+			format: publicCacheFormat,
 			checkedAt,
 			etag: response.headers.get('etag') ?? undefined,
 			data,
@@ -143,7 +145,7 @@ export async function discover(
 	let cacheError: string | undefined;
 	try {
 		const cached = readFile(cachePath, publicCacheSchema);
-		if (cached?.version === PI_AI_VERSION) current = cached;
+		if (cached?.version === PI_AI_VERSION && cached.format === publicCacheFormat) current = cached;
 	} catch (error) {
 		cacheError = error instanceof Error ? error.message : String(error);
 	}

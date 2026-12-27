@@ -349,6 +349,42 @@ test('manual updates repair a broken pi.dev cache even with automation disabled'
 	assert.equal(models.getModel('cliproxyapi', 'chat')?.api, ref.api);
 });
 
+test('pi.dev cache without the current format marker refetches fully and then reuses 304', async (t) => {
+	const dir = sandbox(t, { autoUpdatePiDev: true });
+	const publicUrl = `https://pi.dev/api/models?types=chat&pi-version=${PI_AI_VERSION}`;
+	const chat = reference('chat', 'anthropic-messages');
+	writeFileSync(
+		dir.catalog,
+		JSON.stringify({
+			version: PI_AI_VERSION,
+			checkedAt: Date.now(),
+			etag: '"legacy"',
+			data: { lab: [chat] },
+		}),
+	);
+	const cls = classifierRef('lab-cls');
+	const publicRequests: Request[] = [];
+	intercept(t, (request) => {
+		if (request.url === `${root}/muse-code/models`) return Response.json({ data: [muse('chat')] });
+		if (request.url.includes('/v1/models')) return Response.json({ models: [] });
+		assert.equal(request.url, publicUrl);
+		publicRequests.push(request);
+		if (request.headers.get('if-none-match')) return new Response(null, { status: 304 });
+		return Response.json({ lab: [chat, cls] }, { headers: { etag: '"next"' } });
+	});
+	const { models, state } = runtime(dir.directory);
+	await models.refresh();
+
+	assert.equal(publicRequests.length, 1);
+	assert.equal(publicRequests[0]?.headers.get('if-none-match'), null);
+	assert.deepEqual(readFile(dir.catalog, publicCacheSchema)?.data.lab, [chat, cls]);
+	assert.equal(state.warning, undefined);
+
+	await models.refresh({ force: true });
+	assert.equal(publicRequests.length, 2);
+	assert.equal(publicRequests[1]?.headers.get('if-none-match'), '"next"');
+});
+
 test('invalid pi.dev chat or classifier entries are skipped and reported while valid ones are saved', async (t) => {
 	const dir = sandbox(t);
 	const ref = reference('chat', 'anthropic-messages');

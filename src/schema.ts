@@ -226,8 +226,15 @@ export function modelCatalog(value: unknown): { data: PublicCache['data']; skipp
 	return { data, skipped };
 }
 
+export const publicCacheFormat = 1;
 export const publicCacheSchema = T.Object(
-	{ version: label, checkedAt: positive, etag: T.Optional(label), data: catalogSchema },
+	{
+		version: label,
+		format: T.Optional(positive),
+		checkedAt: positive,
+		etag: T.Optional(label),
+		data: catalogSchema,
+	},
 	strict,
 );
 export type PublicCache = Static<typeof publicCacheSchema>;
