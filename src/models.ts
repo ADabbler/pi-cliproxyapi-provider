@@ -1,9 +1,15 @@
-import type { Model, ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai';
+import type {
+	ClassifierModel,
+	Model,
+	ModelInputModality,
+	ThinkingLevelMap,
+} from '@earendil-works/pi-ai';
 import { type Config, endpoint } from './config.ts';
-import type { Lookup, Match } from './references.ts';
+import type { ClassifierLookup, Lookup, Match } from './references.ts';
 import {
 	anthropicCompat,
 	type CatalogEntry,
+	type ClassifierOverride,
 	type Codex,
 	googleCompat,
 	levels,
@@ -11,15 +17,16 @@ import {
 	type Override,
 	type Protocol,
 	type Snapshot,
+	type StoredClassifier,
 	type StoredModel,
 } from './schema.ts';
 
 const gpt = /(?:^|[ /])(?:gpt[- ]?\d|chatgpt|codex\b|o\d\b)/i;
 const image = /\bgpt[- ]image\b|\bgemini\S*[- ]image\b|\bgemini\b.*\bimage\b|nano[- ]?banana/i;
-const excluded =
-	/\b(?:decisions?|classifier|moderation|auto[- ]review|embeddings?|rerank(?:er)?)\b/i;
+const excluded = /\b(?:moderation|auto[- ]review|embeddings?|rerank(?:er)?)\b/i;
 const gemini = /\b(?:gemini|gemma)[- \d]/i;
 const claude = /\bclaude[- ]/i;
+const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 function channel(owner: string | undefined, label: string): Protocol | undefined {
 	switch (owner?.toLowerCase()) {
@@ -69,21 +76,18 @@ function selectProtocol(
 
 function exclusionReason(m: Muse['metadata']['muse-code'], label: string, enabled?: boolean) {
 	if (enabled === false) return 'disabled';
-	if (m.supports_decisions) return 'classifier';
 	const output = m.modalities?.output;
 	if (output && !output.includes('text')) return 'no text output';
 	if (enabled) return;
 	const task = excluded.exec(label)?.[0].toLowerCase();
-	if (task === 'decision' || task === 'decisions' || task === 'classifier')
-		return 'classifier name';
 	if (task === 'auto-review') return 'auto review';
-	if (task === 'embeddings') return 'embedding';
+	if (task === 'embedding' || task === 'embeddings') return 'embedding';
 	if (task === 'rerank' || task === 'reranker') return 'reranking';
 	if (task) return task;
 	if (image.test(label) || output?.includes('image')) return 'image generation';
 }
 
-interface Route {
+interface ChatPlan {
 	row: Muse;
 	user: Override;
 	match?: Match;
@@ -91,7 +95,11 @@ interface Route {
 	useCodex: boolean;
 }
 
-function route(row: Muse, config: Config, lookup: Lookup): Route | { row: Muse; reason: string } {
+function route(
+	row: Muse,
+	config: Config,
+	lookup: Lookup,
+): ChatPlan | { row: Muse; reason: string } {
 	const m = row.metadata['muse-code'];
 	const id = row.id;
 	const name = m.name ?? id;
@@ -107,7 +115,7 @@ function route(row: Muse, config: Config, lookup: Lookup): Route | { row: Muse; 
 }
 
 function efforts(
-	plan: Route,
+	plan: ChatPlan,
 	codex: Codex | undefined,
 	reasoning: boolean,
 ): ThinkingLevelMap | undefined {
@@ -145,7 +153,7 @@ function copyFlags<K extends keyof Compat>(
 	}
 }
 
-function compatibility({ api, match }: Route, codex?: Codex) {
+function compatibility({ api, match }: ChatPlan, codex?: Codex) {
 	const compat: Compat = {};
 	const ref = match?.ref;
 	if (ref?.compat) {
@@ -168,9 +176,11 @@ function compatibility({ api, match }: Route, codex?: Codex) {
 	return Object.keys(compat).length ? compat : undefined;
 }
 
-function build(plan: Route, codex?: Codex): Omit<StoredModel, 'id' | 'name'> | { reason: string } {
+function buildChat(
+	plan: ChatPlan,
+	codex?: Codex,
+): Omit<StoredModel, 'id' | 'name'> | { reason: string } {
 	const { row, api, user, match } = plan;
-	if (codex?.supports_decisions) return { reason: 'classifier' };
 	const m = row.metadata['muse-code'];
 	const ref = match?.exact ? match.ref : undefined;
 	function limit(codexValue = 0, museValue = 0) {
@@ -214,43 +224,141 @@ function build(plan: Route, codex?: Codex): Omit<StoredModel, 'id' | 'name'> | {
 	};
 }
 
+function supportedInputs(values: string[] | undefined): ModelInputModality[] {
+	const result: ModelInputModality[] = [];
+	for (const value of values ?? []) {
+		if ((value === 'text' || value === 'image') && !result.includes(value)) result.push(value);
+	}
+	return result;
+}
+
+function buildClassifier(
+	row: Muse,
+	user: ClassifierOverride,
+	lookup: ClassifierLookup,
+): Omit<StoredClassifier, 'id' | 'name'> | { reason: string } {
+	if (user.enabled === false) return { reason: 'disabled' };
+	const m = row.metadata['muse-code'];
+	const id = row.id;
+	const name = m.name ?? id;
+	const match = lookup(id, name, user.reference);
+	if (user.reference && !match) return { reason: `unknown reference ${user.reference}` };
+	// Only exact reference matches describe a decision endpoint's own context limit.
+	const ref = match?.exact ? match.ref : undefined;
+	const contextWindow =
+		user.contextWindow ??
+		ref?.contextWindow ??
+		(m.limit?.context && m.limit.context > 0 ? m.limit.context : undefined);
+	if (!contextWindow) return { reason: 'missing contextWindow' };
+	const input = ([user.input, ref?.input, m.modalities?.input]
+		.map(supportedInputs)
+		.find((list) => list.length) ?? ['text']) satisfies ModelInputModality[];
+	const cost = user.cost ?? ref?.cost;
+	return {
+		type: 'classifier',
+		api: 'openai-decisions',
+		input,
+		contextWindow,
+		...(cost && { cost }),
+	};
+}
+
+export interface CatalogViewEntry {
+	type: 'chat' | 'classifier';
+	id: string;
+	name: string;
+	model?: Model<Protocol> | ClassifierModel<'openai-decisions'>;
+	reason?: string;
+	priced?: boolean;
+}
+
 export function catalogModels(entries: CatalogEntry[], provider: string, root: string) {
 	const models: Model<Protocol>[] = [];
-	const catalog = entries.map((entry) => {
+	const classifiers: ClassifierModel<'openai-decisions'>[] = [];
+	const catalog: CatalogViewEntry[] = [];
+	for (const entry of entries) {
 		const { id, name = id } = entry;
-		if ('reason' in entry) return { id, name, reason: entry.reason };
-		const model: Model<Protocol> = {
-			...entry,
-			name,
-			provider,
-			baseUrl: endpoint(root, entry.api),
-			cost: entry.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		};
-		models.push(model);
-		return { id, name, model, priced: !!entry.cost };
-	});
-	return { models, catalog };
+		if ('reason' in entry) {
+			catalog.push({ type: entry.type ?? 'chat', id, name, reason: entry.reason });
+			continue;
+		}
+		if (entry.type === 'classifier') {
+			const model: ClassifierModel<'openai-decisions'> = {
+				...entry,
+				name,
+				provider,
+				baseUrl: endpoint(root, entry.api),
+				cost: entry.cost ?? { ...zeroCost },
+			};
+			classifiers.push(model);
+			catalog.push({ type: 'classifier', id, name, model, priced: !!entry.cost });
+		} else {
+			const model: Model<Protocol> = {
+				...entry,
+				name,
+				provider,
+				baseUrl: endpoint(root, entry.api),
+				cost: entry.cost ?? { ...zeroCost },
+			};
+			models.push(model);
+			catalog.push({ type: 'chat', id, name, model, priced: !!entry.cost });
+		}
+	}
+	return { models, classifiers, allModels: [...models, ...classifiers], catalog };
 }
 
 export type ActiveCatalog = Pick<Snapshot, 'fingerprint' | 'syncedAt'> &
 	ReturnType<typeof catalogModels>;
 
-export function prepare(rows: Muse[], config: Config, lookup: Lookup) {
+export interface Lookups {
+	chat: Lookup;
+	classifier: ClassifierLookup;
+}
+
+export function prepare(rows: Muse[], config: Config, lookups: Lookups) {
 	if (new Set(rows.map((row) => row.id)).size !== rows.length)
 		throw new Error('Duplicate Muse model ID');
-	const plans = rows.map((row) => route(row, config, lookup));
+	const plans = rows.map((row) => ({
+		row,
+		chat: route(row, config, lookups.chat),
+	}));
+	const descriptorOf = (row: Muse) => {
+		const name = row.metadata['muse-code'].name;
+		return { id: row.id, ...(name && name !== row.id && { name }) };
+	};
+	const classifierEntry = (row: Muse): CatalogEntry => {
+		const descriptor = descriptorOf(row);
+		const built = buildClassifier(row, config.classifierModels[row.id] ?? {}, lookups.classifier);
+		if ('reason' in built) return { ...descriptor, type: 'classifier', reason: built.reason };
+		return { ...descriptor, ...built };
+	};
+	const chatEntry = (
+		plan: ChatPlan | { row: Muse; reason: string },
+		codex?: Codex,
+	): CatalogEntry => {
+		const descriptor = descriptorOf(plan.row);
+		if ('reason' in plan) return { ...descriptor, reason: plan.reason };
+		const built = buildChat(plan, plan.useCodex ? codex : undefined);
+		if ('reason' in built) return { ...descriptor, reason: built.reason };
+		return { ...descriptor, ...built };
+	};
 	return {
-		needsCodex: plans.some((plan) => 'useCodex' in plan && plan.useCodex),
 		finish(entries: Codex[] = []): CatalogEntry[] {
 			const byId = new Map(entries.map((e) => [e.slug, e]));
-			return plans.map((plan) => {
-				const { id, metadata } = plan.row;
-				const name = metadata['muse-code'].name;
-				const descriptor = { id, ...(name && name !== id && { name }) };
-				if ('reason' in plan) return { ...descriptor, reason: plan.reason };
-				const codex = plan.useCodex ? byId.get(id) : undefined;
-				return { ...descriptor, ...build(plan, codex) };
-			});
+			const result: CatalogEntry[] = [];
+			for (const { row, chat } of plans) {
+				const codex = byId.get(row.id);
+				if (codex?.supports_decisions !== true) {
+					result.push(chatEntry(chat, codex));
+					continue;
+				}
+				// Copilot routes decision-capable models to Decisions only; other channels may serve both.
+				if (row.owned_by?.trim().toLowerCase() !== 'copilot') {
+					result.push(chatEntry(chat, codex));
+				}
+				result.push(classifierEntry(row));
+			}
+			return result;
 		},
 	};
 }

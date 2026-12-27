@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmdirSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,9 +28,30 @@ const mock = createServer(async (req, res) => {
 	calls.push(req.url);
 	if (req.headers.authorization !== `Bearer ${key}`) return res.writeHead(401).end();
 	if (req.url === '/muse-code/models') {
+		return res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+			JSON.stringify({
+				data: [
+					muse('local-smoke', 'mock', { reasoning: false }),
+					muse('local-decision', 'copilot', { reasoning: false }),
+				],
+			}),
+		);
+	}
+	if (req.url === '/v1/models?client_version=pi') {
 		return res
 			.writeHead(200, { 'Content-Type': 'application/json' })
-			.end(JSON.stringify({ data: [muse('local-smoke', 'mock', { reasoning: false })] }));
+			.end(JSON.stringify({ models: [{ slug: 'local-decision', supports_decisions: true }] }));
+	}
+	if (req.url === '/v1/decisions' && req.method === 'POST') {
+		const body = await json(req);
+		if (body.model !== 'local-decision' || !Array.isArray(body.questions))
+			return res.writeHead(400).end();
+		return res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+			JSON.stringify({
+				answers: [{ name: 'ok', type: 'predicate', probability: 0.99 }],
+				usage: { input_tokens: 5, output_tokens: 2 },
+			}),
+		);
 	}
 	if (req.url === '/v1/chat/completions' && (await json(req)).model === 'local-smoke') {
 		const chunk = {
@@ -36,6 +66,28 @@ const mock = createServer(async (req, res) => {
 
 let tarball;
 const extracted = [];
+const probePath = join(stage, 'probe.mjs');
+const probeOut = join(stage, 'probe-out.json');
+writeFileSync(
+	probePath,
+	`import { writeFileSync } from 'node:fs';
+export default function (pi) {
+	pi.on('session_start', async (_event, ctx) => {
+		try {
+			await ctx.modelRegistry.refresh({ providers: ['cliproxyapi'], allowNetwork: false });
+			const model = ctx.modelRegistry.getModelOfType('classifier', 'cliproxyapi', 'local-decision');
+			const result = await ctx.modelRegistry.classify(model, {
+				state: { text: 'ping' },
+				questions: { ok: { type: 'bool', instructions: 'ok?', criteria: { true: 'y', false: 'n' } } },
+			});
+			writeFileSync(process.env.PROBE_OUT, JSON.stringify({ result }));
+		} catch (error) {
+			writeFileSync(process.env.PROBE_OUT, JSON.stringify({ error: String(error?.message ?? error) }));
+		}
+	});
+}
+`,
+);
 try {
 	const { stdout } = await run(process.execPath, [
 		process.env.npm_execpath,
@@ -69,6 +121,7 @@ try {
 		PI_CODING_AGENT_DIR: agent,
 		CPA_BASE_URL: `http://127.0.0.1:${mock.address().port}`,
 		CPA_API_KEY: key,
+		PROBE_OUT: probeOut,
 		NO_COLOR: '1',
 		PI_SKIP_VERSION_CHECK: '1',
 		NODE_DISABLE_COMPILE_CACHE: '1',
@@ -85,15 +138,34 @@ try {
 		assert.ok(!(stdout + stderr).includes(key));
 		return stdout;
 	};
-	assert.ok((await pi('--list-models', 'cliproxyapi')).includes('local-smoke'));
+	const listed = await pi('--list-models', 'cliproxyapi');
+	assert.ok(listed.includes('local-smoke'));
+	assert.ok(!listed.includes('local-decision'));
 	assert.match(
-		await pi('--offline', '-p', '--no-tools', '--model', 'cliproxyapi/local-smoke', 'hello'),
+		await pi(
+			'--offline',
+			'-p',
+			'--no-tools',
+			'--model',
+			'cliproxyapi/local-smoke',
+			'hello',
+			'-e',
+			probePath,
+		),
 		/package-ok/,
 	);
-	assert.deepEqual(calls, ['/muse-code/models', '/v1/chat/completions']);
+	const probe = JSON.parse(readFileSync(probeOut, 'utf8'));
+	assert.equal(probe.result?.stopReason, 'stop', JSON.stringify(probe));
+	assert.equal(probe.result?.answers?.ok?.probability, 0.99, JSON.stringify(probe));
+	assert.deepEqual(calls, [
+		'/muse-code/models',
+		'/v1/models?client_version=pi',
+		'/v1/decisions',
+		'/v1/chat/completions',
+	]);
 	if (process.env.PACK_OUTPUT) copyFileSync(tarball, process.env.PACK_OUTPUT);
 	console.log(
-		`${metadata.filename} · ${files.length} files · isolated Pi discovery and chat passed`,
+		`${metadata.filename} · ${files.length} files · isolated Pi discovery, chat and classify passed`,
 	);
 } finally {
 	mock.close();
@@ -104,6 +176,8 @@ try {
 		join(plugin, 'models.json'),
 		join(agent, 'auth.json'),
 		join(agent, 'models-store.json'),
+		probePath,
+		probeOut,
 	]) {
 		if (file && existsSync(file)) unlinkSync(file);
 	}

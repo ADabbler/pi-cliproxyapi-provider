@@ -10,8 +10,10 @@ import {
 } from '@earendil-works/pi-tui';
 import {
 	catalog,
+	codexWarning,
 	matches,
 	modelAvailability,
+	modelCounts,
 	modelDetails,
 	modelTable,
 	noCatalog,
@@ -159,11 +161,12 @@ export function panel(
 
 	function render(width: number) {
 		if (snapshot !== state.snapshot) {
-			const id = entries[selected]?.id;
+			const current = entries[selected];
+			const key = current && `${current.type}\0${current.id}`;
 			snapshot = state.snapshot;
 			all = catalog(snapshot);
 			filter();
-			const index = entries.findIndex((entry) => entry.id === id);
+			const index = key ? entries.findIndex((e) => `${e.type}\0${e.id}` === key) : -1;
 			if (index >= 0) selected = index;
 			else if (page === 'detail') page = 'Models';
 		}
@@ -213,7 +216,9 @@ export function panel(
 				const label = state.error ? 'Last successful sync' : 'Synced';
 				const time = `${label} ${syncTime(snapshot.syncedAt)}`;
 				const sync =
-					updated && !state.warning && !state.error ? theme.fg('success', time) : muted(time);
+					updated && !state.warning && !state.codexWarning && !state.error
+						? theme.fg('success', time)
+						: muted(time);
 				const summary = muted(`${count} · `) + sync;
 				if (visibleWidth(summary) <= w) header.push(summary);
 				else header.push(...wrapTextWithAnsi(muted(count), w), ...wrapTextWithAnsi(sync, w));
@@ -226,6 +231,7 @@ export function panel(
 				if (name === 'Status') {
 					if (state.error) note = theme.fg('error', '  ⚠ Sync failed');
 					else if (state.warning) note = theme.fg('warning', '  ⚠ pi.dev');
+					else if (state.codexWarning) note = theme.fg('warning', '  ⚠ classifier');
 				}
 				option(i === home, name + note);
 			});
@@ -238,15 +244,25 @@ export function panel(
 			const root = state.root ?? config.baseUrl;
 			if (root) pair('server', root.replace(/^https?:\/\//, ''));
 			if (snapshot) {
+				const counts = modelCounts(snapshot);
 				pair(state.error ? 'last success' : 'last sync', syncTime(snapshot.syncedAt, true));
 				section('Models');
-				const notListed = all.length - snapshot.models.length;
-				pair('available', String(snapshot.models.length));
-				if (notListed) pair('not listed', String(notListed));
+				if (!counts.classifiers && !counts.unavailableClassifiers) {
+					pair('available', String(counts.chat));
+					if (counts.unavailableChat) pair('not listed', String(counts.unavailableChat));
+				} else {
+					pair('chat', `${counts.chat} available`);
+					pair('classifiers', `${counts.classifiers} available`);
+					if (counts.unavailableChat) pair('not listed', String(counts.unavailableChat));
+					if (counts.unavailableClassifiers)
+						pair('unavailable', String(counts.unavailableClassifiers));
+				}
 			} else if (!state.error) paragraph(noCatalog(state));
 			if (state.error)
 				body.push('', ...wrapTextWithAnsi(theme.fg('error', `Error: ${state.error}`), w));
 			if (state.warning) body.push('', ...wrapTextWithAnsi(piDevWarning(state.warning, theme), w));
+			if (state.codexWarning)
+				body.push('', ...wrapTextWithAnsi(codexWarning(state.codexWarning, theme), w));
 			hint(cancel, 'back');
 		} else if (page === 'Settings') {
 			title(page);

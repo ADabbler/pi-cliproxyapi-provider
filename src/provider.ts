@@ -1,8 +1,17 @@
 import { rmSync } from 'node:fs';
-import type { Api, Credential, Model, Provider, TranscriptContext } from '@earendil-works/pi-ai';
+import type {
+	Api,
+	ClassifierModel,
+	ClassifierResult,
+	Credential,
+	Model,
+	Provider,
+	TranscriptContext,
+} from '@earendil-works/pi-ai';
 import {
 	anthropicMessagesApi,
 	createProvider,
+	getClassifierApiProvider,
 	googleGenerativeAIApi,
 	lazyStream,
 	openAICompletionsApi,
@@ -18,7 +27,7 @@ import {
 	rootUrl,
 	writeFile,
 } from './config.ts';
-import { type Discovery, discover, RejectedCredential } from './discovery.ts';
+import { type CodexWarning, type Discovery, discover, RejectedCredential } from './discovery.ts';
 import { type ActiveCatalog, catalogModels } from './models.ts';
 import { type Protocol, type Snapshot, snapshotSchema } from './schema.ts';
 
@@ -28,9 +37,26 @@ export interface State {
 	snapshot?: ActiveCatalog;
 	error?: string;
 	warning?: Discovery['warning'];
+	codexWarning?: CodexWarning;
 	offline: boolean;
 	setAutoUpdate(enabled: boolean): void;
 	setProtocol(value: Protocol | null, refresh: () => Promise<boolean>): Promise<void>;
+}
+
+function classifyFailure(
+	model: ClassifierModel<Api>,
+	error: unknown,
+	aborted: boolean,
+): ClassifierResult {
+	return {
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		answers: {},
+		stopReason: aborted ? 'aborted' : 'error',
+		errorMessage: error instanceof Error ? error.message : String(error),
+		timestamp: Date.now(),
+	};
 }
 
 function checkInput(model: Model<Api>, context: TranscriptContext) {
@@ -101,6 +127,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		}
 		state.error = undefined;
 		state.warning = undefined;
+		state.codexWarning = undefined;
 	}
 
 	function restore(current: Connection) {
@@ -130,8 +157,13 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 		install(root, result.snapshot);
 		recent = { pendingLists: result.pendingLists };
 		state.warning = result.warning;
+		state.codexWarning = result.codexWarning;
 	}
 
+	// openai-decisions is registered synchronously by Pi's compat entry. A missing registration
+	// must fail loudly here rather than silently produce a provider without classification.
+	const openAIDecisions = getClassifierApiProvider('openai-decisions');
+	if (!openAIDecisions) throw new Error('Pi did not register the openai-decisions classifier API.');
 	const delegate = createProvider<Api>({
 		id: config.providerId,
 		name: config.providerName,
@@ -175,7 +207,11 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 			'anthropic-messages': anthropicMessagesApi(),
 			'google-generative-ai': googleGenerativeAIApi(),
 		},
+		classifiers: { 'openai-decisions': openAIDecisions },
 	});
+	// createProvider defines this for a non-empty classifiers map; check once instead of asserting per call.
+	const classifyDelegate = delegate.classify;
+	if (!classifyDelegate) throw new Error('Pi did not provide classifier dispatch.');
 
 	function send(
 		requested: Model<Api>,
@@ -203,10 +239,11 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 	}
 
 	const getModels = () => state.snapshot?.models ?? [];
+	const getAllModels = () => state.snapshot?.allModels ?? [];
 	const provider: Provider = {
 		...delegate,
 		getModels,
-		getAllModels: getModels,
+		getAllModels,
 		async refreshModels(ctx) {
 			if (!ctx.allowNetwork) {
 				await ctx.publish({
@@ -257,6 +294,7 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 					update() {
 						if (!(error instanceof RejectedCredential)) {
 							recent = undefined;
+							state.codexWarning = undefined;
 							state.error = error instanceof Error ? error.message : String(error);
 							return;
 						}
@@ -285,6 +323,36 @@ export function createCpa(directory: string, env: NodeJS.ProcessEnv) {
 			return send(model, context, options?.apiKey, (live) =>
 				delegate.streamSimple(live, context, options),
 			);
+		},
+		async classify(model, context, options) {
+			try {
+				const live = state.snapshot?.classifiers.find((entry) => entry.id === model.id);
+				if (!live || model.api !== 'openai-decisions' || model.provider !== config.providerId)
+					throw new Error(
+						`${model.id} is not in the current CPA classifier catalog. Run /cpa refresh.`,
+					);
+				if (
+					!options?.apiKey ||
+					!state.root ||
+					state.snapshot?.fingerprint !==
+						fingerprint(config, { root: state.root, key: options.apiKey })
+				)
+					throw new Error(`CPA credentials changed. Run ${login}.`);
+				// Keep Pi's classifierModelOverrides while retaining snapshot-owned identity and routing.
+				const effective: ClassifierModel<'openai-decisions'> = {
+					...live,
+					name: model.name,
+					input: model.input,
+					inputLimits: model.inputLimits,
+					cost: model.cost,
+					headers: model.headers,
+					contextWindow: model.contextWindow,
+				};
+				// Await so rejections are also normalized for direct provider callers.
+				return await classifyDelegate(effective, context, options);
+			} catch (error) {
+				return classifyFailure(model, error, options?.signal?.aborted ?? false);
+			}
 		},
 	};
 

@@ -39,16 +39,27 @@ const fields = {
 	thinkingLevelMap: T.Optional(thinkingLevelMap),
 	cost,
 };
+const referenceId = T.Refine(
+	label,
+	(value) => /^[^/]+\/.+$/.test(value),
+	() => 'must use provider/model-id',
+);
 const override = T.Partial(
 	T.Object({
 		...fields,
 		enabled: T.Boolean(),
 		api: protocol,
-		reference: T.Refine(
-			label,
-			(value) => /^[^/]+\/.+$/.test(value),
-			() => 'must use provider/model-id',
-		),
+		reference: referenceId,
+	}),
+	strict,
+);
+const classifierOverride = T.Partial(
+	T.Object({
+		enabled: T.Boolean(),
+		input,
+		contextWindow: positive,
+		cost,
+		reference: referenceId,
 	}),
 	strict,
 );
@@ -60,11 +71,13 @@ export const configSchema = T.Partial(
 		defaultProtocol: T.Union([protocol, T.Null()]),
 		autoUpdatePiDev: T.Boolean(),
 		models: T.Record(label, override, strict),
+		classifierModels: T.Record(label, classifierOverride, strict),
 	}),
 	strict,
 );
 export type ConfigFile = Static<typeof configSchema>;
 export type Override = Static<typeof override>;
+export type ClassifierOverride = Static<typeof classifierOverride>;
 
 const strings = T.Array(label);
 const museRow = T.Object({
@@ -78,7 +91,6 @@ const museRow = T.Object({
 			limit: T.Optional(T.Partial(T.Object({ context: T.Integer(), output: T.Integer() }))),
 			modalities: T.Optional(T.Partial(T.Object({ input: strings, output: strings }))),
 			variants: T.Optional(T.Record(label, T.Unknown(), strict)),
-			supports_decisions: T.Optional(T.Boolean()),
 		}),
 	}),
 });
@@ -122,19 +134,45 @@ const compat = T.Partial(
 );
 const descriptor = { id: label, name: T.Optional(label) };
 const model = T.Object(
-	{ ...descriptor, api: protocol, ...fields, cost: T.Optional(cost), compat: T.Optional(compat) },
+	{
+		...descriptor,
+		// Optional chat marker keeps CatalogEntry a discriminated union with the classifier entry.
+		type: T.Optional(T.Literal('chat')),
+		api: protocol,
+		...fields,
+		cost: T.Optional(cost),
+		compat: T.Optional(compat),
+	},
 	strict,
 );
 export type StoredModel = Static<typeof model>;
-const excluded = T.Object({ ...descriptor, reason: label }, strict);
+const storedClassifier = T.Object(
+	{
+		...descriptor,
+		type: T.Literal('classifier'),
+		api: T.Literal('openai-decisions'),
+		input,
+		contextWindow: positive,
+		cost: T.Optional(cost),
+	},
+	strict,
+);
+export type StoredClassifier = Static<typeof storedClassifier>;
+const excluded = T.Object(
+	{ ...descriptor, type: T.Optional(T.Literal('classifier')), reason: label },
+	strict,
+);
+const catalogEntry = T.Union([model, storedClassifier, excluded]);
 export const snapshotSchema = T.Object(
 	{
 		fingerprint: T.String({ pattern: '^[0-9a-f]{64}$' }),
 		syncedAt: positive,
 		models: T.Refine(
-			T.Array(T.Union([model, excluded])),
-			(entries) => new Set(entries.map((entry) => entry.id)).size === entries.length,
-			() => 'contains duplicate model IDs',
+			T.Array(catalogEntry),
+			(entries) =>
+				new Set(entries.map((entry) => `${entry.type ?? 'chat'}\0${entry.id}`)).size ===
+				entries.length,
+			() => 'contains duplicate model IDs per type',
 		),
 	},
 	strict,
@@ -150,27 +188,41 @@ const reference = T.Object({
 	...fields,
 	compat: T.Optional(T.Partial(T.Object({ ...googleCompat, ...anthropicCompat }))),
 });
-const catalogSchema = T.Record(label, T.Array(reference), strict);
+export type ChatReference = Static<typeof reference>;
+const classifierReference = T.Object({
+	type: T.Literal('classifier'),
+	...descriptor,
+	api: T.Optional(label),
+	input,
+	contextWindow: positive,
+	cost: T.Optional(cost),
+});
+const catalogSchema = T.Record(label, T.Array(T.Union([reference, classifierReference])), strict);
 const publicRow = T.Object({ type: T.Optional(label) });
 const publicRows = T.Record(label, T.Array(publicRow), strict);
 
-export function chatCatalog(value: unknown): { data: PublicCache['data']; skipped: number } {
+export function modelCatalog(value: unknown): { data: PublicCache['data']; skipped: number } {
 	const groups = parse(publicRows, value, 'pi.dev');
 	let skipped = 0;
-	const data = Object.fromEntries(
-		Object.entries(groups).map(([provider, rows]) => [
-			provider,
-			rows.flatMap((row) => {
-				if (row.type !== undefined && row.type !== 'chat') return [];
-				if (Value.Check(reference, row)) return [row as Static<typeof reference>];
+	let kept = 0;
+	const data: PublicCache['data'] = {};
+	for (const [provider, rows] of Object.entries(groups)) {
+		const valid: PublicCache['data'][string] = [];
+		for (const row of rows) {
+			// Image and other non-chat types are irrelevant here and not counted as skipped.
+			if (row.type !== undefined && row.type !== 'chat' && row.type !== 'classifier') continue;
+			if (Value.Check(row.type === 'classifier' ? classifierReference : reference, row)) {
+				valid.push(row);
+			} else {
 				skipped++;
-				return [];
-			}),
-		]),
-	);
+			}
+		}
+		data[provider] = valid;
+		kept += valid.length;
+	}
 	// A schema change must not replace a usable cache with an empty catalog.
-	if (skipped && !Object.values(data).some((rows) => rows.length > 0))
-		throw new Error(`No valid chat entries in pi.dev (${skipped} skipped)`);
+	if (skipped && !kept)
+		throw new Error(`No valid chat or classifier entries in pi.dev (${skipped} skipped)`);
 	return { data, skipped };
 }
 

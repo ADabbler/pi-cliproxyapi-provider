@@ -1,5 +1,9 @@
 import type { ModelCost, ModelInputModality, ThinkingLevelMap } from '@earendil-works/pi-ai';
-import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
+import {
+	getBuiltinClassifierModels,
+	getBuiltinModels,
+	getBuiltinProviders,
+} from '@earendil-works/pi-ai/providers/all';
 import { type Protocol, type PublicCache, protocols, type StoredModel } from './schema.ts';
 
 interface Reference {
@@ -15,10 +19,22 @@ interface Reference {
 	maxTokens: number;
 	compat?: StoredModel['compat'];
 }
+export interface ClassifierReference {
+	id: string;
+	name: string;
+	provider: string;
+	input: ModelInputModality[];
+	contextWindow: number;
+	cost?: ModelCost;
+}
 export interface Match {
 	ref: Reference;
 	exact: boolean;
 	api: Protocol | undefined;
+}
+export interface ClassifierMatch {
+	ref: ClassifierReference;
+	exact: boolean;
 }
 function asProtocol(api: string): Protocol | undefined {
 	if (api === 'openai-codex-responses' || api === 'azure-openai-responses')
@@ -34,7 +50,7 @@ const normalized = (value: string) =>
 		.replace(/^-|-$/g, '');
 const leaf = (id: string) => id.slice(id.lastIndexOf('/') + 1);
 
-function official(model: Reference) {
+function official(model: { id: string; provider: string }) {
 	const id = normalized(leaf(model.id));
 	const vendor = model.provider;
 	if (/^gpt-|^o\d\b|^codex-/.test(id)) {
@@ -50,12 +66,12 @@ function official(model: Reference) {
 	return Number(id.startsWith(`${vendor}-`));
 }
 
-export function references(data: PublicCache['data'] = {}, includeBuiltins = true) {
-	const byName = new Map<string, Reference[]>();
-	const full = new Map<string, Reference>();
-	function add(ref: Reference) {
+function indexRefs<T extends { id: string; name: string; provider: string }>(refs: T[]) {
+	const byName = new Map<string, T[]>();
+	const full = new Map<string, T>();
+	for (const ref of refs) {
 		const key = `${ref.provider}/${ref.id}`;
-		if (full.has(key)) return;
+		if (full.has(key)) continue;
 		full.set(key, ref);
 		for (const name of new Set([ref.id, leaf(ref.id), ref.name].map(normalized))) {
 			const group = byName.get(name) ?? [];
@@ -63,18 +79,14 @@ export function references(data: PublicCache['data'] = {}, includeBuiltins = tru
 			byName.set(name, group);
 		}
 	}
-	for (const [provider, entries] of Object.entries(data)) {
-		for (const m of entries) add({ ...m, provider });
-	}
-	if (includeBuiltins) {
-		for (const provider of getBuiltinProviders()) {
-			for (const m of getBuiltinModels(provider)) add(m);
-		}
-	}
-	return (id: string, name: string, reference?: string): Match | undefined => {
+	return (
+		id: string,
+		name: string,
+		reference?: string,
+	): { list: T[]; exact: boolean } | undefined => {
 		if (reference) {
 			const ref = full.get(reference);
-			return ref ? { ref, api: asProtocol(ref.api), exact: true } : undefined;
+			return ref ? { list: [ref], exact: true } : undefined;
 		}
 		const names = [...new Set([id, leaf(id), name].map(normalized))];
 		const bases = new Set<string>();
@@ -88,16 +100,59 @@ export function references(data: PublicCache['data'] = {}, includeBuiltins = tru
 			const group = byName.get(token);
 			if (!group) continue;
 			const best = Math.max(...group.map(official));
-			const matches = group.filter((m) => official(m) === best);
-			const apis = new Set(matches.map((m) => asProtocol(m.api)).filter(Boolean));
-			const ref = matches.find((m) => m.cost.input || m.cost.output) ?? matches[0];
-			if (!ref) continue;
-			return {
-				ref,
-				exact: names.includes(token),
-				api: apis.size === 1 ? [...apis][0] : undefined,
-			};
+			return { list: group.filter((m) => official(m) === best), exact: names.includes(token) };
 		}
+		return undefined;
+	};
+}
+
+export function references(data: PublicCache['data'] = {}, includeBuiltins = true) {
+	const items: Reference[] = [];
+	for (const [provider, entries] of Object.entries(data)) {
+		for (const m of entries) {
+			if (m.type !== 'classifier') items.push({ ...m, provider });
+		}
+	}
+	if (includeBuiltins) {
+		for (const provider of getBuiltinProviders()) {
+			for (const m of getBuiltinModels(provider)) items.push(m);
+		}
+	}
+	const candidates = indexRefs(items);
+	return (id: string, name: string, reference?: string): Match | undefined => {
+		const found = candidates(id, name, reference);
+		if (!found) return;
+		const { list, exact } = found;
+		const ref = list.find((m) => m.cost.input || m.cost.output) ?? list[0];
+		if (!ref) return undefined;
+		if (reference) return { ref, exact: true, api: asProtocol(ref.api) };
+		const apis = new Set(list.map((m) => asProtocol(m.api)).filter(Boolean));
+		return { ref, exact, api: apis.size === 1 ? [...apis][0] : undefined };
 	};
 }
 export type Lookup = ReturnType<typeof references>;
+
+export function classifierReferences(data: PublicCache['data'] = {}, includeBuiltins = true) {
+	const items: ClassifierReference[] = [];
+	for (const [provider, entries] of Object.entries(data)) {
+		for (const m of entries) {
+			if (m.type !== 'classifier') continue;
+			const { id, name, input, contextWindow, cost } = m;
+			items.push({ id, name: name ?? id, provider, input, contextWindow, ...(cost && { cost }) });
+		}
+	}
+	if (includeBuiltins) {
+		for (const provider of getBuiltinProviders()) {
+			for (const m of getBuiltinClassifierModels(provider)) items.push(m);
+		}
+	}
+	const candidates = indexRefs(items);
+	return (id: string, name: string, reference?: string): ClassifierMatch | undefined => {
+		const found = candidates(id, name, reference);
+		if (!found) return;
+		const { list, exact } = found;
+		const ref = list.find((m) => m.cost && (m.cost.input || m.cost.output)) ?? list[0];
+		return ref ? { ref, exact } : undefined;
+	};
+}
+export type ClassifierLookup = ReturnType<typeof classifierReferences>;

@@ -1,7 +1,7 @@
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
-import type { PiDevWarning } from './discovery.ts';
+import type { CodexWarning, PiDevWarning } from './discovery.ts';
 import type { ActiveCatalog } from './models.ts';
 import type { State } from './provider.ts';
 import type { Protocol } from './schema.ts';
@@ -25,12 +25,31 @@ function incomplete(detail: Detail) {
 	return /^(missing |unknown reference )/.test(detail.reason ?? '');
 }
 
+export function modelCounts(snapshot: ActiveCatalog) {
+	let unavailableChat = 0;
+	let unavailableClassifiers = 0;
+	for (const entry of snapshot.catalog) {
+		if (entry.model) continue;
+		if (entry.type === 'classifier') unavailableClassifiers++;
+		else unavailableChat++;
+	}
+	return {
+		total: snapshot.catalog.length,
+		chat: snapshot.models.length,
+		classifiers: snapshot.classifiers.length,
+		unavailableChat,
+		unavailableClassifiers,
+	};
+}
+
 export function modelAvailability(snapshot: ActiveCatalog) {
-	const total = snapshot.catalog.length;
-	const available = snapshot.models.length;
-	if (!total) return 'No models returned for this key';
-	const count = available === total ? String(available) : `${available} of ${total}`;
-	return `${count} ${total === 1 ? 'model' : 'models'} available`;
+	const counts = modelCounts(snapshot);
+	if (!counts.total) return 'No models returned for this key';
+	if (!counts.classifiers && !counts.unavailableClassifiers)
+		return counts.chat === counts.total
+			? `${counts.chat} ${counts.total === 1 ? 'model' : 'models'} available`
+			: `${counts.chat} of ${counts.total} models available`;
+	return `${counts.chat} chat + ${counts.classifiers} ${counts.classifiers === 1 ? 'classifier' : 'classifiers'} available`;
 }
 
 export function syncTime(at: number, full = false) {
@@ -64,6 +83,18 @@ export function piDevWarning(warning: PiDevWarning, theme?: Theme) {
 	return theme ? theme.fg('warning', `Warning: ${message}`) : message;
 }
 
+export function codexWarning(warning: CodexWarning, theme?: Theme) {
+	const remedy =
+		warning.status === 403
+			? 'Check access to this endpoint on CPA or its reverse proxy.'
+			: 'Check the CPA root URL and reverse proxy settings.';
+	const message = [
+		`Classifier discovery is incomplete: /v1/models?client_version=pi returned HTTP ${warning.status}.`,
+		`Classifier models marked by CPA are not added until it succeeds. ${remedy}`,
+	].join('\n');
+	return theme ? theme.fg('warning', `Warning: ${message}`) : message;
+}
+
 export function catalog(snapshot?: ActiveCatalog) {
 	if (!snapshot) return [];
 	const names = Map.groupBy(snapshot.catalog, (detail) => detail.name);
@@ -71,46 +102,44 @@ export function catalog(snapshot?: ActiveCatalog) {
 	const other: Entry[] = [];
 	for (const detail of snapshot.catalog) {
 		const shared = names.get(detail.name)?.length !== 1 && detail.name !== detail.id;
-		(detail.model ? available : other).push({ ...detail, shared });
+		if (detail.model) available.push({ ...detail, shared });
+		else other.push({ ...detail, shared });
 	}
 	return [...available, ...other];
 }
 
-function modelIssue(reason: string): [string, string?] {
+function modelIssue(reason: string, type: 'chat' | 'classifier'): [string, string?] {
+	const map = type === 'classifier' ? 'classifierModels' : 'models';
 	if (reason === 'missing api')
 		return [
 			'Unknown protocol',
-			'Choose a default protocol in /cpa → Settings or set api for this model in config.json.',
+			'Choose a default protocol in /cpa → Settings or set api for this model in models in config.json.',
 		];
 	if (reason.startsWith('missing ')) {
 		const fields = reason.slice('missing '.length).split(', ');
 		const limits = fields.every((key) => key === 'contextWindow' || key === 'maxTokens');
 		return [
 			limits ? 'Missing limits' : 'Missing fields',
-			`Set ${fields.join(', ')} for this model in config.json.`,
+			`Set ${fields.join(', ')} for this model in ${map} in config.json.`,
 		];
 	}
 	if (reason.startsWith('unknown reference '))
 		return [
 			'Unknown reference',
-			`Check the reference field in config.json. Pi could not find ${reason.slice('unknown reference '.length)}.`,
+			`Check the reference field in ${map} in config.json. Pi could not find ${reason.slice('unknown reference '.length)}.`,
 		];
 	const nameHint =
-		'The name or ID suggests this task. For a chat model, set enabled to true in config.json.';
+		'The name or ID suggests this task. For a chat model, set enabled to true in models in config.json.';
 	switch (reason) {
 		case 'disabled':
-			return ['Disabled', 'This model is disabled in config.json.'];
+			return ['Disabled', `This model is disabled in ${map} in config.json.`];
 		case 'no text output':
 			return ['No text output', 'Chat models must be able to return text.'];
 		case 'image generation':
 			return [
 				'Image generation',
-				'If this model also returns text, set enabled to true in config.json to use it for chat.',
+				'If this model also returns text, set enabled to true in models in config.json to use it for chat.',
 			];
-		case 'classifier':
-			return ['Classifier', 'CPA identifies this as a classifier.'];
-		case 'classifier name':
-			return ['Classifier', nameHint];
 		case 'moderation':
 			return ['Moderation', nameHint];
 		case 'auto review':
@@ -142,6 +171,12 @@ function contextSize(tokens: number) {
 	return `${Math.round((tokens / million) * 10) / 10}M`;
 }
 
+function routeLabel(entry: Entry) {
+	const { model } = entry;
+	if (!model) return modelIssue(entry.reason ?? '', entry.type)[0];
+	return model.api === 'openai-decisions' ? 'Classifier' : protocolNames[model.api];
+}
+
 export function modelTable(
 	entries: Entry[],
 	selected: number,
@@ -168,7 +203,10 @@ export function modelTable(
 		Math.max(0, Math.min(selected - Math.floor(count / 2), entries.length - count));
 	const capacity = Math.max(1, height - heading);
 	// Keep page jumps stable when the second section heading takes up rows.
-	const both = entries[0]?.model && !entries.at(-1)?.model;
+	const both = !!entries[0]?.model && !entries.at(-1)?.model;
+	const unavailableTitle = entries.some((entry) => !entry.model && entry.type === 'classifier')
+		? '  UNAVAILABLE'
+		: '  NOT LISTED';
 	const pageSize = both ? Math.max(1, capacity - heading - 1) : capacity;
 	let start = center(capacity);
 	let last = Math.min(start + capacity, entries.length) - 1;
@@ -185,7 +223,7 @@ export function modelTable(
 			if (rows.length) rows.push('');
 			const title = listed
 				? columns('  AVAILABLE', 'PROTOCOL', 'CONTEXT')
-				: columns('  NOT LISTED', 'REASON', '');
+				: columns(unavailableTitle, 'REASON', '');
 			rows.push(theme.fg('border', theme.bold(title)));
 			if (rule) rows.push(theme.fg('borderMuted', '─'.repeat(width)));
 			previous = listed;
@@ -198,7 +236,7 @@ export function modelTable(
 			? theme.fg('accent', theme.bold(`→ ${label}`))
 			: `  ${theme.fg('text', label)}`;
 		const suffix = showBoth ? theme.fg('muted', ` [${highlight(id, query, theme)}]`) : '';
-		const route = model ? protocolNames[model.api] : modelIssue(entry.reason)[0];
+		const route = routeLabel(entry);
 		const size = model ? contextSize(model.contextWindow) : '';
 		const line = columns(
 			primary + suffix,
@@ -222,10 +260,29 @@ export function modelDetails(detail: Detail, view: DetailView, width = Infinity)
 	const narrow = width < 38;
 	if (detail.id !== detail.name || visibleWidth(detail.name) > width)
 		view.pair('model ID', detail.id);
+	if (detail.type === 'classifier') view.pair('type', 'classifier');
 	if (!model) {
-		const [title, help] = modelIssue(detail.reason);
+		const [title, help] = modelIssue(detail.reason ?? '', detail.type);
 		if (title) view.section(title);
 		if (help) view.paragraph(help);
+		return;
+	}
+	if (model.api === 'openai-decisions') {
+		view.pair('protocol', 'OpenAI Decisions');
+		view.pair('context', `${model.contextWindow.toLocaleString('en-US')} tokens`);
+		view.pair('input', model.input.join(', '));
+		if (!detail.priced) view.pair('price', 'Unknown. Pi counts this usage as $0.');
+		else {
+			const { input, output, cacheRead, cacheWrite } = model.cost;
+			view.section(narrow ? 'Price (USD per 1M)' : 'Reference price (USD per 1M tokens)');
+			view.pair('input', `$${input}`);
+			view.pair('output', `$${output}`);
+			if (cacheRead || cacheWrite) view.pair('cache', `$${cacheRead} read · $${cacheWrite} write`);
+		}
+		view.paragraph(
+			'Not shown in /model. In codemode use models.classify() (enable codemode with "defaultTools": ["+codemode"] in settings.json).',
+		);
+		view.paragraph('Extensions can call ctx.modelRegistry.classify() directly.');
 		return;
 	}
 	view.pair('protocol', protocolNames[model.api]);

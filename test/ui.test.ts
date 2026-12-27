@@ -11,10 +11,12 @@ import {
 	type TUI,
 	visibleWidth,
 } from '@earendil-works/pi-tui';
+import { modelAvailability } from '../src/model-view.ts';
 import { type PanelAction, panel } from '../src/panel.ts';
 import type { State } from '../src/provider.ts';
+import type { ConfigFile } from '../src/schema.ts';
 import { command, completions } from '../src/ui.ts';
-import { intercept, muse, root, runtime, sandbox, server } from './fixtures.ts';
+import { codex, intercept, muse, root, runtime, sandbox, server } from './fixtures.ts';
 
 const color = (_name: string, value: string) => value;
 const plain = (value: string) => value;
@@ -26,6 +28,17 @@ const down = '\x1b[B',
 	esc = '\x1b',
 	enter = '\r';
 
+function rpcContext(messages: { text: string; type?: string }[]) {
+	return {
+		mode: 'rpc',
+		ui: {
+			notify(text: string, type?: string) {
+				messages.push({ text, type });
+			},
+		},
+	} as ExtensionCommandContext;
+}
+
 async function sample(
 	t: TestContext,
 	rows = [
@@ -33,9 +46,11 @@ async function sample(
 		muse('gpt-image-1', 'openai', { name: 'Image generator' }),
 		muse('unknown', 'plugin', { limit: {} }),
 	],
+	codexRows: ReturnType<typeof codex>[] = [],
+	config: ConfigFile = { autoUpdatePiDev: false },
 ) {
-	const dir = sandbox(t);
-	const requests = server(t, rows);
+	const dir = sandbox(t, config);
+	const requests = server(t, rows, codexRows);
 	const app = runtime(dir.directory);
 	await app.bootstrap();
 	return { state: app.state, requests };
@@ -59,14 +74,7 @@ test('completion and diagnostics use the local catalog without refreshing it', a
 	assert.equal(completions(state, 'show HELIUM model')?.[0]?.value, 'show gemini-helium');
 	assert.equal(completions(state, 'show gemini-helium'), null);
 	const messages: { text: string; type?: string }[] = [];
-	const ctx = {
-		mode: 'rpc',
-		ui: {
-			notify(text: string, type?: string) {
-				messages.push({ text, type });
-			},
-		},
-	} as ExtensionCommandContext;
+	const ctx = rpcContext(messages);
 	await command(state, 'status', ctx);
 	await command(state, 'show gemini-helium', ctx);
 	await command(state, 'show unknown', ctx);
@@ -76,7 +84,7 @@ test('completion and diagnostics use the local catalog without refreshing it', a
 	assert.ok(messages[2]?.text.includes('contextWindow'));
 	assert.ok(messages[2]?.text.includes('maxTokens'));
 	assert.equal(messages[3]?.type, 'error');
-	assert.equal(requests.length, 1);
+	assert.equal(requests.length, 2);
 });
 
 test('narrow panels show sync warnings and keep the selected model when clearing search', async (t) => {
@@ -93,7 +101,7 @@ test('narrow panels show sync warnings and keep the selected model when clearing
 	assert.ok(press(esc, 'image-1', esc, enter).includes('gpt-image-1'));
 	press(esc, esc, up, enter);
 	assert.deepEqual(actions, ['refresh']);
-	assert.equal(requests.length, 1);
+	assert.equal(requests.length, 2);
 });
 
 test('the status page reports skipped pi.dev entries', async (t) => {
@@ -124,9 +132,12 @@ test('the list abbreviates million-token contexts and details retain the exact l
 
 test('paging and searching distinguish models with the same display name', async (t) => {
 	const rows = Array.from({ length: 36 }, (_, i) =>
-		muse(`team-${i}`, 'community', { name: 'Shared', supports_decisions: i >= 19 }),
+		muse(`team-${i}`, 'community', { name: 'Shared' }),
 	);
-	const { state } = await sample(t, rows);
+	const { state } = await sample(t, rows, [], {
+		autoUpdatePiDev: false,
+		models: Object.fromEntries(rows.slice(19).map((r) => [r.id, { enabled: false }])),
+	});
 	const { press } = openPanel(state);
 	const first = press(enter);
 	assert.ok(first.includes('Shared [team-0]'));
@@ -137,6 +148,109 @@ test('paging and searching distinguish models with the same display name', async
 	for (let i = 0; i < rows.length && !pages.includes('team-35'); i++) pages += press('\x1b[6~');
 	assert.equal(new Set(pages.match(/team-\d+/g)).size, rows.length);
 	assert.ok(press('team-21', enter).includes('team-21'));
+});
+
+test('classifier entries appear as classifiers, never as missing from /model, and show dual forms', async (t) => {
+	const { state } = await sample(
+		t,
+		[
+			muse('copilot/decision-a', 'copilot', {
+				name: 'Shared Title',
+				limit: { context: 64000 },
+				reasoning: false,
+			}),
+			muse('dual-model', 'plugin', {
+				name: 'Shared Title',
+				limit: { context: 50000, output: 4096 },
+				reasoning: false,
+			}),
+			muse('plain-chat', 'plugin', { name: 'Plain Chat' }),
+			muse('copilot/no-limit', 'copilot', { name: 'Broken Cls', limit: {} }),
+		],
+		[
+			codex('copilot/decision-a', { supports_decisions: true }),
+			codex('dual-model', { supports_decisions: true }),
+			codex('copilot/no-limit', { supports_decisions: true }),
+		],
+		{
+			autoUpdatePiDev: false,
+			classifierModels: {
+				'copilot/decision-a': {
+					cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+				},
+			},
+		},
+	);
+	const messages: { text: string; type?: string }[] = [];
+	const ctx = rpcContext(messages);
+	await command(state, 'status', ctx);
+	assert.equal(messages[0]?.type, 'info');
+	assert.ok(messages[0]?.text.includes('2 chat + 2 classifiers available'), messages[0]?.text);
+	assert.ok(!messages[0]?.text.includes('not listed in /model'), messages[0]?.text);
+	assert.ok(messages[0]?.text.includes('1 classifier unavailable'), messages[0]?.text);
+
+	// Dual-form /cpa show prints both; single-classifier details show protocol, limits and price.
+	await command(state, 'show dual-model', ctx);
+	assert.ok(messages[1]?.text.includes('Chat: Shared Title'));
+	assert.ok(messages[1]?.text.includes('Classifier: Shared Title'));
+	await command(state, 'show copilot/decision-a', ctx);
+	assert.ok(messages[2]?.text.includes('classifier'));
+	assert.ok(messages[2]?.text.includes('OpenAI Decisions'));
+	assert.ok(messages[2]?.text.includes('Not shown in /model'));
+	assert.ok(messages[2]?.text.includes('64,000'));
+	assert.match(messages[2]?.text ?? '', /output\s+\$2/);
+	// Unavailable classifier explains the remedy in classifierModels, not models.
+	await command(state, 'show copilot/no-limit', ctx);
+	assert.ok(messages[3]?.text.includes('classifierModels'));
+	assert.ok(!messages[3]?.text.includes('Not in /model'));
+
+	// Completion deduplicates IDs shared by chat and classifier forms.
+	const items = completions(state, 'show dual-');
+	assert.equal(items?.length, 1);
+	assert.equal(items?.[0]?.value, 'show dual-model');
+	assert.match(items?.[0]?.description ?? '', /chat \+ classifier/);
+
+	// Wide and narrow panels list classifier rows with type label and keep selection on refresh.
+	for (const width of [32, 80]) {
+		const { press } = openPanel(state, width);
+		const list = press(enter);
+		assert.ok(list.includes('Classifier'), list);
+		assert.ok(list.includes('UNAVAILABLE'), list);
+		assert.ok(!list.includes('NOT LISTED'), list);
+		const detail = press('copilot/decision-a', enter).replace(/\s+/g, ' ');
+		assert.ok(detail.includes('OpenAI Decisions'), detail);
+		assert.ok(state.snapshot);
+		state.snapshot = { ...state.snapshot, syncedAt: Date.now() + 1 };
+		const after = press().replace(/\s+/g, ' ');
+		assert.ok(after.includes('OpenAI Decisions'), after);
+	}
+});
+
+test('availability keeps unavailable classifiers out of chat totals', async (t) => {
+	const { state } = await sample(
+		t,
+		[muse('plain-chat'), muse('copilot/no-limit', 'copilot', { limit: {} })],
+		[codex('copilot/no-limit', { supports_decisions: true })],
+	);
+	assert.ok(state.snapshot);
+	assert.equal(modelAvailability(state.snapshot), '1 chat + 0 classifiers available');
+});
+
+test('Codex catalog warnings appear in status summaries and narrow panel Status page', async (t) => {
+	const { state, requests } = await sample(t, [muse('chat-one')]);
+	const messages: { text: string; type?: string }[] = [];
+	const ctx = rpcContext(messages);
+	state.codexWarning = { status: 404 };
+	await command(state, 'status', ctx);
+	assert.equal(messages[0]?.type, 'warning');
+	assert.match(messages[0]?.text ?? '', /HTTP 404/);
+	assert.match(messages[0]?.text ?? '', /Classifier discovery is incomplete/);
+
+	const { press } = openPanel(state, 34);
+	assert.match(press(), /Status.*classifier/);
+	const statusPage = press(down, enter);
+	assert.match(statusPage, /HTTP 404/);
+	assert.ok(requests.length === 2);
 });
 
 type CustomFactory = Parameters<ExtensionCommandContext['ui']['custom']>[0];
@@ -158,11 +272,11 @@ async function runLoader(factory: CustomFactory, cancelAfter?: Promise<Request>)
 test('both manual refresh actions report one pi.dev warning after the loader closes', async (t) => {
 	initTheme('dark', false);
 	const { state, models } = runtime(sandbox(t).directory);
-	intercept(t, ({ url }) =>
-		url.startsWith(root)
-			? Response.json({ data: [muse('chat')] })
-			: Response.json({ example: [{ type: 'chat', id: 'incomplete' }] }),
-	);
+	intercept(t, ({ url }) => {
+		if (url.endsWith('/muse-code/models')) return Response.json({ data: [muse('chat')] });
+		if (url.includes('/v1/models')) return Response.json({ models: [] });
+		return Response.json({ example: [{ type: 'chat', id: 'incomplete' }] });
+	});
 	const notices: { message: string; type?: string }[] = [];
 	let loading = false;
 	const actions: PanelAction[] = ['refresh'];

@@ -30,7 +30,7 @@ function parseUrl(value: string) {
 	}
 }
 
-export function endpoint(root: string, api: Protocol) {
+export function endpoint(root: string, api: Protocol | 'openai-decisions') {
 	switch (api) {
 		case 'google-generative-ai':
 			return `${root}/v1beta`;
@@ -52,6 +52,7 @@ export function configure(raw: ConfigFile) {
 		defaultProtocol: raw.defaultProtocol === undefined ? 'openai-completions' : raw.defaultProtocol,
 		autoUpdatePiDev: raw.autoUpdatePiDev ?? true,
 		models: raw.models ?? ({} as Record<string, Override>),
+		classifierModels: raw.classifierModels ?? {},
 	};
 }
 export type Config = ReturnType<typeof configure>;
@@ -74,7 +75,14 @@ export function fingerprint(config: Config, connection: Connection) {
 	return hash(
 		'sha256',
 		JSON.stringify(
-			[config.providerId, connection.root, connection.key, config.defaultProtocol, config.models],
+			[
+				config.providerId,
+				connection.root,
+				connection.key,
+				config.defaultProtocol,
+				config.models,
+				config.classifierModels,
+			],
 			orderedKeys,
 		),
 	);

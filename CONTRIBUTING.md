@@ -15,7 +15,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`npm run check` runs Biome, TypeScript and the tests, then verifies model discovery and a streamed reply using the packed extension, an isolated Pi session and a local server.
+`npm run check` runs Biome, TypeScript, the tests and `pack:check`.
 
 - `npm test` runs the tests without packing the extension.
 - `npm run pack:check` verifies the packed extension against an isolated Pi session and a local server.
@@ -43,4 +43,3 @@ Keep contributor and design documentation in English. Treat `README.md` as the s
 - Describe the behavior that changed and the checks you ran.
 - Keep each pull request focused on one change.
 - Use synthetic data in tests and issue reports. Keep credentials, private URLs and live responses out of both.
-- Cover model selection in [model tests](test/models.test.ts) and outgoing requests in [streaming tests](test/streams.test.ts).

@@ -37,7 +37,14 @@ export function sandbox(t: TestContext, config: ConfigFile | null = { autoUpdate
 	const authPath = join(directory, 'auth.json');
 	if (config) writeFile(settings, config);
 	t.after(() => {
-		for (const file of [settings, authPath, paths.snapshot, paths.catalog]) {
+		for (const file of [
+			settings,
+			authPath,
+			paths.snapshot,
+			paths.catalog,
+			join(directory, 'models-store.json'),
+			join(directory, 'pi-models.json'),
+		]) {
 			if (existsSync(file)) unlinkSync(file);
 		}
 		rmdirSync(directory);
@@ -90,5 +97,21 @@ export function reference(id: string, api: string, name = id) {
 		cost,
 		contextWindow: 200000,
 		maxTokens: 32000,
+	};
+}
+
+export function codex(id: string, changes: Partial<Codex> = {}): Codex {
+	return { slug: id, ...changes };
+}
+
+export function classifierRef(id: string, contextWindow = 64000, name = id) {
+	return {
+		type: 'classifier' as const,
+		id,
+		name,
+		api: 'openai-decisions',
+		input: ['text' as const],
+		contextWindow,
+		cost: { input: 0.2, output: 0, cacheRead: 0.02, cacheWrite: 0 },
 	};
 }

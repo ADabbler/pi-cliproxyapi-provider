@@ -1,8 +1,10 @@
 import { BorderedLoader, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import type { AutocompleteItem } from '@earendil-works/pi-tui';
 import {
+	codexWarning,
 	matches,
 	modelAvailability,
+	modelCounts,
 	modelDetails,
 	noCatalog,
 	piDevWarning,
@@ -23,13 +25,20 @@ export function completions(state: State, prefix: string): AutocompleteItem[] | 
 		const query = prefix.slice(5);
 		const details = state.snapshot?.catalog ?? [];
 		if (details.some((d) => d.id === query)) return null;
+		const ids = Map.groupBy(details, (d) => d.id);
+		const seen = new Set<string>();
 		items = details
-			.filter((d) => matches(d, query))
-			.map((d) => ({
-				value: `show ${d.id}`,
-				label: d.id,
-				description: d.name === d.id ? undefined : d.name,
-			}));
+			.filter((d) => {
+				if (seen.has(d.id) || !matches(d, query)) return false;
+				seen.add(d.id);
+				return true;
+			})
+			.map((d) => {
+				let description = d.name === d.id ? undefined : d.name;
+				if ((ids.get(d.id)?.length ?? 0) > 1)
+					description = `${description ? `${description} · ` : ''}chat + classifier`;
+				return { value: `show ${d.id}`, label: d.id, description };
+			});
 	} else {
 		if (actions.some(({ value }) => value === prefix)) return null;
 		items = actions
@@ -44,23 +53,32 @@ function color(ctx: ExtensionCommandContext, key: 'text' | 'muted', value: strin
 }
 
 function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boolean) {
-	const { config, snapshot, offline, error, warning } = state;
+	const { config, snapshot, offline, error, warning, codexWarning: codexIssue } = state;
 	const theme = ctx.mode === 'tui' ? ctx.ui.theme : undefined;
 	const provider = offline ? `${config.providerName} (offline)` : config.providerName;
 	const lines: string[] = [];
 	if (snapshot) {
+		const counts = modelCounts(snapshot);
 		const count = modelAvailability(snapshot);
-		const title =
-			refreshed && !warning ? `Model sync complete (${count})` : `${provider} · ${count}`;
-		lines.push(color(ctx, refreshed ? 'muted' : 'text', title));
+		const clean = !warning && !codexIssue;
+		const title = refreshed && clean ? `Model sync complete (${count})` : `${provider} · ${count}`;
+		lines.push(color(ctx, refreshed && clean ? 'muted' : 'text', title));
 		if (!refreshed) {
 			const label = error ? 'Last successful sync' : 'Last synced';
 			lines.push(color(ctx, 'muted', `${label} ${syncTime(snapshot.syncedAt, true)}`));
 		}
-		const notListed = snapshot.catalog.length - snapshot.models.length;
-		if (notListed && (!refreshed || !snapshot.models.length)) {
+		if (counts.unavailableChat && (!refreshed || !snapshot.models.length)) {
 			const hint = ctx.mode === 'tui' ? 'see /cpa → Models' : 'use /cpa show <model ID>';
-			lines.push(color(ctx, 'muted', `${notListed} not listed in /model (${hint})`));
+			lines.push(color(ctx, 'muted', `${counts.unavailableChat} not listed in /model (${hint})`));
+		}
+		if (counts.unavailableClassifiers) {
+			lines.push(
+				color(
+					ctx,
+					'muted',
+					`${counts.unavailableClassifiers} ${counts.unavailableClassifiers === 1 ? 'classifier' : 'classifiers'} unavailable (use /cpa show <model ID>)`,
+				),
+			);
 		}
 	} else {
 		lines.push(provider);
@@ -68,11 +86,12 @@ function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boo
 	}
 	if (error) lines.push(theme ? theme.fg('error', `Error: ${error}`) : error);
 	if (warning) lines.push(piDevWarning(warning, theme));
+	if (codexIssue) lines.push(codexWarning(codexIssue, theme));
 	// Keep mixed TUI output at info so Pi preserves each line's color.
 	const message = lines.join('\n');
 	if (ctx.mode === 'tui') return ctx.ui.notify(message, 'info');
 	if (error) return ctx.ui.notify(message, 'error');
-	ctx.ui.notify(message, warning ? 'warning' : 'info');
+	ctx.ui.notify(message, warning || codexIssue ? 'warning' : 'info');
 }
 
 function describe(state: State, id: string, interactive: boolean) {
@@ -83,15 +102,27 @@ function describe(state: State, id: string, interactive: boolean) {
 		? 'Type a space after /cpa show to search by name or ID.'
 		: 'Use a model ID from the last sync or run /cpa refresh.';
 	if (!id) return `/cpa show <model ID>\n${hint}`;
-	const detail = snapshot.catalog.find((d) => d.id === id);
-	if (!detail) throw new Error(`No model with ID “${id}”.\n${hint}`);
-	const lines = [detail.name];
-	modelDetails(detail, {
-		pair: (key, value) => lines.push(key.padEnd(12) + value),
-		section: (heading) => lines.push(detail.model ? `\n${heading}` : `Not in /model (${heading})`),
-		paragraph: (value) => lines.push(value),
-	});
-	return lines.join('\n');
+	const found = snapshot.catalog.filter((d) => d.id === id);
+	if (!found.length) throw new Error(`No model with ID “${id}”.\n${hint}`);
+	return found
+		.map((detail) => {
+			const lines = [
+				found.length > 1
+					? `${detail.type === 'classifier' ? 'Classifier' : 'Chat'}: ${detail.name}`
+					: detail.name,
+			];
+			modelDetails(detail, {
+				pair: (key, value) => lines.push(key.padEnd(12) + value),
+				section: (heading) => {
+					if (detail.model) lines.push(`\n${heading}`);
+					else if (detail.type === 'classifier') lines.push(`Unavailable (${heading})`);
+					else lines.push(`Not in /model (${heading})`);
+				},
+				paragraph: (value) => lines.push(value),
+			});
+			return lines.join('\n');
+		})
+		.join('\n\n');
 }
 
 async function refresh(
@@ -151,7 +182,7 @@ export async function command(state: State, args: string, ctx: ExtensionCommandC
 	const input = args.trim();
 	const manualRefresh = async () => {
 		if (!(await refresh(state, ctx))) return false;
-		if (input === 'refresh' || state.warning) notifyStatus(state, ctx, true);
+		if (input === 'refresh' || state.warning || state.codexWarning) notifyStatus(state, ctx, true);
 		return true;
 	};
 	try {
