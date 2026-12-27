@@ -74,21 +74,21 @@ The default path is `~/.pi/agent/pi-cliproxyapi-provider/config.json`. Pi stores
 
 ```json
 {
-	"providerId": "cliproxyapi",
-	"providerName": "CLIProxyAPI",
-	"baseUrl": "http://localhost:8317",
-	"defaultProtocol": "openai-completions",
-	"autoUpdatePiDev": true,
-	"models": {
-		"claude-sonnet-4-6": {
-			"api": "anthropic-messages",
-			"reference": "anthropic/claude-sonnet-4-6"
-		},
-		"deepseek-v4.1-flash": { "enabled": false }
-	},
-	"classifierModels": {
-		"copilot/gpt-6-luna-decisions": { "contextWindow": 800000 }
-	}
+  "providerId": "cliproxyapi",
+  "providerName": "CLIProxyAPI",
+  "baseUrl": "http://localhost:8317",
+  "defaultProtocol": "openai-completions",
+  "autoUpdatePiDev": true,
+  "models": {
+    "claude-sonnet-4-6": {
+      "api": "anthropic-messages",
+      "reference": "anthropic/claude-sonnet-4-6"
+    },
+    "deepseek-v4.1-flash": { "enabled": false }
+  },
+  "classifierModels": {
+    "copilot/gpt-6-luna-decisions": { "contextWindow": 800000 }
+  }
 }
 ```
 
