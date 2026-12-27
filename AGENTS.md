@@ -20,7 +20,8 @@ This Pi extension connects Pi to one CLIProxyAPI (CPA) server using one API key.
 - Keep `/cpa` commands and panel actions consistent. Show outcomes in summaries and explain exclusions and remedies in model details.
 - Keep search and paging usable on narrow terminals. Show IDs to distinguish models with the same name.
 - Use `node:test`, synthetic responses and isolated Pi directories. Live service calls require explicit authorization.
-- Test request payloads, request counts, saved state and the information users need to act. Assert exact wording only when callers depend on it.
+- Test observable behavior and contracts: request payloads and counts, saved state, ordering and the information users need to act. Assert exact wording only when callers depend on it, not explanatory or help text.
+- Prefer positive assertions over absence checks. Do not assert that removed wording or behavior stays absent, and do not add negative checks already covered by a positive assertion.
 
 ## Documentation
 
