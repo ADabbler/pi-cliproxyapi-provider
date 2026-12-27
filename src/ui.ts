@@ -71,7 +71,7 @@ function notifyStatus(state: State, ctx: ExtensionCommandContext, refreshed: boo
 			const hint = ctx.mode === 'tui' ? 'see /cpa → Models' : 'use /cpa show <model ID>';
 			lines.push(color(ctx, 'muted', `${counts.unavailableChat} not listed in /model (${hint})`));
 		}
-		if (counts.unavailableClassifiers) {
+		if (counts.unavailableClassifiers && (!refreshed || !snapshot.classifiers.length)) {
 			lines.push(
 				color(
 					ctx,

@@ -49,6 +49,7 @@ export function modelAvailability(snapshot: ActiveCatalog) {
 		return counts.chat === counts.total
 			? `${counts.chat} ${counts.total === 1 ? 'model' : 'models'} available`
 			: `${counts.chat} of ${counts.total} models available`;
+	if (!counts.classifiers) return `${counts.chat} chat available`;
 	return `${counts.chat} chat + ${counts.classifiers} ${counts.classifiers === 1 ? 'classifier' : 'classifiers'} available`;
 }
 
@@ -273,28 +274,21 @@ export function modelDetails(detail: Detail, view: DetailView, width = Infinity)
 		if (help) view.paragraph(help);
 		return;
 	}
-	if (model.api === 'openai-decisions') {
-		view.pair('protocol', 'OpenAI Decisions');
-		view.pair('context', `${model.contextWindow.toLocaleString('en-US')} tokens`);
-		view.pair('input', model.input.join(', '));
-		if (!detail.priced) view.pair('price', 'Unknown. Pi counts this usage as $0.');
-		else {
-			const { input, output, cacheRead, cacheWrite } = model.cost;
-			view.section(narrow ? 'Price (USD per 1M)' : 'Reference price (USD per 1M tokens)');
-			view.pair('input', `$${input}`);
-			view.pair('output', `$${output}`);
-			if (cacheRead || cacheWrite) view.pair('cache', `$${cacheRead} read · $${cacheWrite} write`);
-		}
-		return;
-	}
-	view.pair('protocol', protocolNames[model.api]);
-	view.pair('context', `${model.contextWindow.toLocaleString('en-US')} tokens`);
-	view.pair('max output', `${model.maxTokens.toLocaleString('en-US')} tokens`);
-	view.pair('input', model.input.join(', '));
 	view.pair(
-		'thinking',
-		model.reasoning ? getSupportedThinkingLevels(model).join(', ') : 'not supported',
+		'protocol',
+		model.api === 'openai-decisions' ? 'OpenAI Decisions' : protocolNames[model.api],
 	);
+	view.pair('context', `${model.contextWindow.toLocaleString('en-US')} tokens`);
+	if (model.api !== 'openai-decisions') {
+		view.pair('max output', `${model.maxTokens.toLocaleString('en-US')} tokens`);
+	}
+	view.pair('input', model.input.join(', '));
+	if (model.api !== 'openai-decisions') {
+		view.pair(
+			'thinking',
+			model.reasoning ? getSupportedThinkingLevels(model).join(', ') : 'not supported',
+		);
+	}
 	if (!detail.priced) {
 		view.pair('price', 'Unknown. Pi counts this usage as $0.');
 		return;

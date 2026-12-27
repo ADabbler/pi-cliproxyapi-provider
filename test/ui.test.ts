@@ -39,6 +39,23 @@ function rpcContext(messages: { text: string; type?: string }[]) {
 	} as ExtensionCommandContext;
 }
 
+async function refreshNotices(state: State): Promise<string[]> {
+	const current = state.snapshot;
+	assert.ok(current);
+	const texts: string[] = [];
+	await command(state, 'refresh', {
+		mode: 'rpc',
+		modelRegistry: {
+			refresh: async () => {
+				state.snapshot = { ...current };
+				return { aborted: false, errors: new Map() };
+			},
+		},
+		ui: { notify: (text: string) => texts.push(text) },
+	} as unknown as ExtensionCommandContext);
+	return texts;
+}
+
 async function sample(
 	t: TestContext,
 	rows = [
@@ -189,6 +206,9 @@ test('classifier entries appear as classifiers, never as missing from /model, an
 	assert.ok(!messages[0]?.text.includes('not listed in /model'), messages[0]?.text);
 	assert.ok(messages[0]?.text.includes('1 classifier unavailable'), messages[0]?.text);
 
+	const refreshed = await refreshNotices(state);
+	assert.deepEqual(refreshed, ['Model sync complete (2 chat + 2 classifiers available)']);
+
 	// Dual-form /cpa show prints both; single-classifier details show protocol, limits and price.
 	await command(state, 'show dual-model', ctx);
 	assert.ok(messages[1]?.text.includes('Chat: Shared Title'));
@@ -197,7 +217,7 @@ test('classifier entries appear as classifiers, never as missing from /model, an
 	assert.ok(messages[2]?.text.includes('classifier'));
 	assert.ok(messages[2]?.text.includes('OpenAI Decisions'));
 	assert.ok(messages[2]?.text.includes('64,000'));
-	assert.match(messages[2]?.text ?? '', /output\s+\$2/);
+	assert.ok(messages[2]?.text.includes('$1 input · $2 output'));
 	// Unavailable classifier explains the remedy in classifierModels, not models.
 	await command(state, 'show copilot/no-limit', ctx);
 	assert.ok(messages[3]?.text.includes('classifierModels'));
@@ -243,7 +263,9 @@ test('availability keeps unavailable classifiers out of chat totals', async (t) 
 		[codex('copilot/no-limit', { supports_decisions: true })],
 	);
 	assert.ok(state.snapshot);
-	assert.equal(modelAvailability(state.snapshot), '1 chat + 0 classifiers available');
+	assert.equal(modelAvailability(state.snapshot), '1 chat available');
+	const refreshed = await refreshNotices(state);
+	assert.ok(refreshed[0]?.includes('1 classifier unavailable'));
 });
 
 test('Codex catalog warnings appear in status summaries and narrow panel Status page', async (t) => {
